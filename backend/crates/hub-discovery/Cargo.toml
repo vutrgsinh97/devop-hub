@@ -1,0 +1,11 @@
+[package]
+name = "hub-discovery"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hub-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

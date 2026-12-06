@@ -1,0 +1,169 @@
+import { useState } from "react";
+import { FolderKanban, Loader, ServerOff } from "lucide-react";
+import { OFFLINE_MESSAGE } from "@/appInfo";
+import { AddSourceDialog } from "@/components/AddSourceDialog";
+import { AppHeader } from "@/components/AppHeader";
+import { AppSidebar } from "@/components/AppSidebar";
+import { EmptyState } from "@/components/EmptyState";
+import { ManageDialog } from "@/components/ManageDialog";
+import { NewWorkspaceDialog } from "@/components/NewWorkspaceDialog";
+import { Notices } from "@/components/Notices";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { useHub } from "@/hooks/useHub";
+import type { ManageRequest, Page } from "@/navigation";
+import { LogsPage } from "@/pages/LogsPage";
+import { OverviewPage } from "@/pages/OverviewPage";
+import { SettingsPage } from "@/pages/SettingsPage";
+import { WorkspacePage } from "@/pages/WorkspacePage";
+import { WorkspacesPage } from "@/pages/WorkspacesPage";
+import type { Source } from "@/types";
+
+export default function App() {
+  const hub = useHub();
+  const { runtimes, connection, runAction } = hub;
+  const workspaces = hub.workspaces ?? [];
+  const loaded = hub.workspaces !== undefined;
+  // The visit number remounts the workspace page, so a new navigation applies its focus.
+  const [{ page, visit }, setLocation] = useState<{ page: Page; visit: number }>({
+    page: { kind: "overview" },
+    visit: 0,
+  });
+  const [creating, setCreating] = useState(false);
+  const [addingTo, setAddingTo] = useState<string>();
+  const [managing, setManaging] = useState<ManageRequest>();
+  const openNewWorkspace = () => setCreating(true);
+
+  async function removeWorkspace(workspaceId: string) {
+    await hub.removeWorkspace(workspaceId);
+    navigate({ kind: "workspaces" });
+  }
+
+  function navigate(next: Page) {
+    setLocation((current) => ({ page: next, visit: current.visit + 1 }));
+  }
+
+  async function createWorkspace(name: string) {
+    const added = await hub.addWorkspace(name);
+    navigate({ kind: "workspace", workspaceId: added.id });
+  }
+
+  function showAdded(workspaceId: string, [first]: Source[]) {
+    navigate({ kind: "workspace", workspaceId, focus: first && { sourceId: first.id } });
+  }
+
+  function renderPage() {
+    if (page.kind === "settings") return <SettingsPage />;
+    if (!loaded) {
+      return connection === "offline" ? (
+        <EmptyState icon={ServerOff} title="Cannot reach devops-hub" description={OFFLINE_MESSAGE} />
+      ) : (
+        <EmptyState
+          icon={Loader}
+          title="Loading"
+          description="Connecting to the background service…"
+        />
+      );
+    }
+    if (workspaces.length === 0) {
+      return (
+        <EmptyState
+          icon={FolderKanban}
+          title="No workspaces yet"
+          description="Create a workspace, then add source folders to run, stop or build their services."
+          actionLabel="New workspace"
+          onAction={openNewWorkspace}
+        />
+      );
+    }
+
+    switch (page.kind) {
+      case "overview":
+        return (
+          <OverviewPage
+            workspaces={workspaces}
+            runtimes={runtimes}
+            onNavigate={navigate}
+            onAction={runAction}
+          />
+        );
+      case "logs":
+        return <LogsPage workspaces={workspaces} log={hub.log} onWatchLog={hub.watchLog} />;
+      case "workspace": {
+        const workspace = workspaces.find((item) => item.id === page.workspaceId);
+        if (workspace) {
+          return (
+            <WorkspacePage
+              key={visit}
+              workspace={workspace}
+              focus={page.focus}
+              runtimes={runtimes}
+              log={hub.log}
+              onWatchLog={hub.watchLog}
+              onAction={runAction}
+              onStopWorkspace={hub.stopWorkspace}
+              onAddSource={() => setAddingTo(workspace.id)}
+              onManage={setManaging}
+            />
+          );
+        }
+      }
+    }
+    return (
+      <WorkspacesPage
+        workspaces={workspaces}
+        runtimes={runtimes}
+        onNavigate={navigate}
+        onNewWorkspace={openNewWorkspace}
+      />
+    );
+  }
+
+  return (
+    <SidebarProvider className="h-svh">
+      <AppSidebar
+        page={page}
+        connection={connection}
+        workspaces={workspaces}
+        runtimes={runtimes}
+        onNavigate={navigate}
+        onNewWorkspace={openNewWorkspace}
+      />
+      <SidebarInset className="min-w-0 overflow-hidden">
+        <AppHeader
+          page={page}
+          workspaces={workspaces}
+          onNavigate={navigate}
+          onNewWorkspace={openNewWorkspace}
+        />
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4 md:p-6">
+          {loaded && connection === "offline" && (
+            <p role="alert" className="shrink-0 rounded-lg border border-destructive/50 p-3 text-sm">
+              {OFFLINE_MESSAGE}. What is shown may be out of date.
+            </p>
+          )}
+          <Notices notices={hub.notices} workspaces={workspaces} onDismiss={hub.dismiss} />
+          {renderPage()}
+        </div>
+      </SidebarInset>
+      <NewWorkspaceDialog open={creating} onOpenChange={setCreating} onCreate={createWorkspace} />
+      <AddSourceDialog
+        workspace={workspaces.find((item) => item.id === addingTo)}
+        workspaces={workspaces}
+        onClose={() => setAddingTo(undefined)}
+        onAddSource={hub.addSource}
+        onSaved={showAdded}
+      />
+      <ManageDialog
+        request={managing}
+        workspaces={workspaces}
+        actions={{
+          renameWorkspace: hub.renameWorkspace,
+          removeWorkspace,
+          updateServices: hub.updateServices,
+          removeSource: hub.removeSource,
+        }}
+        onClose={() => setManaging(undefined)}
+      />
+    </SidebarProvider>
+  );
+}

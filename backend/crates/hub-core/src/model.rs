@@ -1,0 +1,112 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// A named group of source folders. It has no folder of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    /// Assigned by the registry.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub sources: Vec<Source>,
+}
+
+/// A folder added to a workspace, under version control or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    /// Empty for a source that is not saved yet; the registry assigns it.
+    #[serde(default)]
+    pub id: String,
+    /// Left blank on input, the registry uses the folder name.
+    #[serde(default)]
+    pub name: String,
+    /// Absolute path of the source folder.
+    pub path: PathBuf,
+    #[serde(default)]
+    pub services: Vec<Service>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Service {
+    /// Empty for a service that is not saved yet; the registry assigns it.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// Absolute path of the working folder, inside the source folder.
+    pub cwd: PathBuf,
+    /// Empty only in a suggestion; the registry refuses to save it.
+    #[serde(default)]
+    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+/// What a service is doing now. It is never stored in the registry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServiceStatus {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Building,
+    /// The main process ended on its own.
+    Exited {
+        #[serde(flatten)]
+        reason: ExitReason,
+    },
+}
+
+/// How a process ended: either it returned a code or a signal killed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    Code(i32),
+    /// Signal name, such as `SIGKILL`.
+    Signal(String),
+}
+
+/// Outcome of the last build. It is separate from the status: a failed build leaves the
+/// service process as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildResult {
+    pub ok: bool,
+    /// How the build command ended; unknown only for an interrupted build.
+    #[serde(flatten)]
+    pub reason: Option<ExitReason>,
+    /// The supervisor stopped while the build ran, so its outcome is lost. Such a build
+    /// is not `ok`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// Milliseconds since the Unix epoch.
+    pub finished_at: u64,
+}
+
+/// Live state of a service. It is never stored in the registry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceRuntime {
+    pub status: ServiceStatus,
+    /// Set while the service process is alive, also during a build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Listening TCP ports of the process tree.
+    pub ports: Vec<u16>,
+    /// Summed over the process tree; 100 is one full core.
+    pub cpu_percent: f32,
+    /// Resident memory of the process tree, in MiB.
+    pub ram_mb: u64,
+    /// Cleared when the next build or run starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_build: Option<BuildResult>,
+}

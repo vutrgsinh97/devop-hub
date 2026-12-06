@@ -1,0 +1,252 @@
+//! The server-sent event stream: service state, and the log of one service.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::{Future, pending};
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
+
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use futures_core::Stream;
+use hub_core::ServiceRuntime;
+use hub_supervisor::Event;
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, mpsc};
+
+use crate::App;
+use crate::error::{ApiQuery, ApiResult, blocking};
+use crate::services::{DEFAULT_TAIL, MAX_TAIL, runtimes};
+use crate::state::{ActionFailure, find_service};
+
+/// Messages waiting for a slow client. Beyond it the sender waits, the supervisor events
+/// pile up and are replaced by a snapshot.
+const OUTBOX_CAPACITY: usize = 64;
+/// Most log lines sent in one message.
+const LOG_BATCH: usize = 500;
+
+#[derive(Deserialize)]
+pub(crate) struct Watch {
+    /// The service whose log is followed.
+    logs: Option<String>,
+    tail: Option<usize>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Message {
+    Snapshot {
+        runtimes: BTreeMap<String, ServiceRuntime>,
+    },
+    Status {
+        service_id: String,
+        runtime: ServiceRuntime,
+    },
+    Metrics {
+        service_id: String,
+        runtime: ServiceRuntime,
+    },
+    LogTail {
+        service_id: String,
+        lines: Vec<String>,
+    },
+    Log {
+        service_id: String,
+        lines: Vec<String>,
+    },
+    ActionError(ActionFailure),
+}
+
+impl Message {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Snapshot { .. } => "snapshot",
+            Self::Status { .. } => "status",
+            Self::Metrics { .. } => "metrics",
+            Self::LogTail { .. } => "logTail",
+            Self::Log { .. } => "log",
+            Self::ActionError(_) => "actionError",
+        }
+    }
+}
+
+/// The log being followed: its first lines have been sent, the rest arrive here.
+struct Followed {
+    service_id: String,
+    lines: mpsc::Receiver<String>,
+}
+
+pub(crate) async fn stream(
+    State(app): State<App>,
+    ApiQuery(watch): ApiQuery<Watch>,
+) -> ApiResult<impl IntoResponse + use<>> {
+    // Subscribe before anything is read, so that no change falls in between.
+    let events = app.supervisor.subscribe();
+    let failures = app.failures.subscribe();
+    let mut first = Vec::new();
+    let mut followed = None;
+    if let Some(service_id) = watch.logs.filter(|id| !id.is_empty()) {
+        find_service(&app.registry(), &service_id)?;
+        let count = watch.tail.unwrap_or(DEFAULT_TAIL).min(MAX_TAIL);
+        let supervisor = app.supervisor.clone();
+        let id = service_id.clone();
+        let (lines, rest) = blocking(move || Ok(supervisor.follow_log(&id, count)?)).await?;
+        first.push(Message::LogTail {
+            service_id: service_id.clone(),
+            lines,
+        });
+        followed = Some(Followed {
+            service_id,
+            lines: rest,
+        });
+    }
+    first.insert(0, snapshot(&app));
+
+    let (sender, receiver) = mpsc::channel(OUTBOX_CAPACITY);
+    let stopping = app.stopping();
+    tokio::spawn(forward(
+        app, sender, first, events, failures, followed, stopping,
+    ));
+    Ok(Sse::new(Outbox(receiver)).keep_alive(KeepAlive::default()))
+}
+
+/// The response side of the stream; it ends when the forwarding task does.
+struct Outbox(mpsc::Receiver<SseEvent>);
+
+impl Stream for Outbox {
+    type Item = Result<SseEvent, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(context).map(|event| event.map(Ok))
+    }
+}
+
+/// Feeds one client until it goes away or the daemon shuts down.
+async fn forward(
+    app: App,
+    outbox: mpsc::Sender<SseEvent>,
+    first: Vec<Message>,
+    mut events: broadcast::Receiver<Event>,
+    mut failures: broadcast::Receiver<ActionFailure>,
+    mut followed: Option<Followed>,
+    stopping: impl Future<Output = ()>,
+) {
+    for message in first {
+        if !send(&outbox, &message).await {
+            return;
+        }
+    }
+    let mut stopping = pin!(stopping);
+    loop {
+        let delivered = tokio::select! {
+            () = &mut stopping => return,
+            () = outbox.closed() => return,
+            event = events.recv() => match event {
+                Err(RecvError::Closed) => return,
+                event => send(&outbox, &from_supervisor(&app, event)).await,
+            },
+            failure = failures.recv() => match failure {
+                Ok(failure) => send(&outbox, &Message::ActionError(failure)).await,
+                Err(RecvError::Lagged(_)) => true,
+                Err(RecvError::Closed) => return,
+            },
+            line = next_line(&mut followed) => match (line, &mut followed) {
+                (Some(line), Some(log)) => send(&outbox, &batch(log, line)).await,
+                _ => {
+                    followed = None;
+                    true
+                }
+            },
+        };
+        if !delivered {
+            return;
+        }
+    }
+}
+
+/// False once the client is gone.
+async fn send(outbox: &mpsc::Sender<SseEvent>, message: &Message) -> bool {
+    match SseEvent::default().event(message.name()).json_data(message) {
+        Ok(event) => outbox.send(event).await.is_ok(),
+        Err(error) => {
+            tracing::warn!("cannot encode a {} event: {error}", message.name());
+            true
+        }
+    }
+}
+
+fn snapshot(app: &App) -> Message {
+    Message::Snapshot {
+        runtimes: runtimes(app),
+    }
+}
+
+/// A client that fell behind has missed changes, so it gets the whole state again.
+fn from_supervisor(app: &App, event: Result<Event, RecvError>) -> Message {
+    match event {
+        Ok(Event::Status {
+            service_id,
+            runtime,
+        }) => Message::Status {
+            service_id,
+            runtime,
+        },
+        Ok(Event::Metrics {
+            service_id,
+            runtime,
+        }) => Message::Metrics {
+            service_id,
+            runtime,
+        },
+        Err(_) => snapshot(app),
+    }
+}
+
+/// Waits forever when no log is followed.
+async fn next_line(followed: &mut Option<Followed>) -> Option<String> {
+    match followed {
+        Some(log) => log.lines.recv().await,
+        None => pending().await,
+    }
+}
+
+fn batch(log: &mut Followed, first: String) -> Message {
+    let mut lines = vec![first];
+    while lines.len() < LOG_BATCH {
+        let Ok(line) = log.lines.try_recv() else {
+            break;
+        };
+        lines.push(line);
+    }
+    Message::Log {
+        service_id: log.service_id.clone(),
+        lines,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_supervisor::Config;
+
+    use super::*;
+    use crate::Options;
+
+    #[tokio::test]
+    async fn a_client_that_fell_behind_gets_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(Options {
+            data_dir: dir.path().join("data"),
+            home: dir.path().to_owned(),
+            ui_dir: dir.path().join("ui"),
+            supervisor: Config::default(),
+        })
+        .unwrap();
+
+        let message = from_supervisor(&app, Err(RecvError::Lagged(3)));
+
+        assert_eq!(message.name(), "snapshot");
+        assert_eq!(message, snapshot(&app));
+    }
+}

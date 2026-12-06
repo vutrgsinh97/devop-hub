@@ -1,0 +1,217 @@
+import {
+  Activity,
+  Bot,
+  Container,
+  FolderKanban,
+  GitBranch,
+  LayoutDashboard,
+  Plus,
+  Rocket,
+  ScrollText,
+  Server,
+  Settings,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+} from "@/components/ui/sidebar";
+import { APP_NAME, APP_VERSION, SERVICE_ADDRESS } from "@/appInfo";
+import type { Connection } from "@/hooks/useHub";
+import { cn } from "@/lib/utils";
+import { runningServices, workspaceServices, type Runtimes } from "@/metrics";
+import type { Navigate, Page } from "@/navigation";
+import type { Workspace } from "@/types";
+
+const comingLater: { label: string; when: string; icon: LucideIcon }[] = [
+  { label: "Git", when: "Planned for v0.0.2", icon: GitBranch },
+  { label: "Agents", when: "Planned for v0.0.3", icon: Bot },
+  { label: "Docker", when: "Later version", icon: Container },
+  { label: "Deploy", when: "Later version", icon: Rocket },
+  { label: "Monitoring", when: "Later version", icon: Activity },
+];
+
+const serviceState: Record<Connection, { label: string; dot: string }> = {
+  connecting: { label: `Connecting to ${SERVICE_ADDRESS}`, dot: "animate-pulse bg-amber-500" },
+  online: { label: `Running on ${SERVICE_ADDRESS}`, dot: "bg-emerald-500" },
+  offline: { label: `Not running on ${SERVICE_ADDRESS}`, dot: "bg-destructive" },
+};
+
+interface AppSidebarProps {
+  page: Page;
+  connection: Connection;
+  workspaces: Workspace[];
+  runtimes: Runtimes;
+  onNavigate: Navigate;
+  onNewWorkspace: () => void;
+}
+
+export function AppSidebar({
+  page,
+  connection,
+  workspaces,
+  runtimes,
+  onNavigate,
+  onNewWorkspace,
+}: AppSidebarProps) {
+  return (
+    <Sidebar collapsible="icon" variant="inset">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton size="lg" onClick={() => onNavigate({ kind: "overview" })}>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                <Server />
+              </span>
+              <span className="grid leading-tight">
+                <span className="font-semibold">{APP_NAME}</span>
+                <span className="text-xs text-muted-foreground">{APP_VERSION}</span>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupLabel>General</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <NavItem
+                label="Overview"
+                icon={LayoutDashboard}
+                active={page.kind === "overview"}
+                onClick={() => onNavigate({ kind: "overview" })}
+              />
+              <NavItem
+                label="Logs"
+                icon={ScrollText}
+                active={page.kind === "logs"}
+                onClick={() => onNavigate({ kind: "logs" })}
+              />
+              <NavItem
+                label="Settings"
+                icon={Settings}
+                active={page.kind === "settings"}
+                onClick={() => onNavigate({ kind: "settings" })}
+              />
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Workspaces</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {workspaces.map((workspace) => (
+                <WorkspaceItem
+                  key={workspace.id}
+                  name={workspace.name}
+                  running={runningServices(workspaceServices(workspace), runtimes).length > 0}
+                  active={page.kind === "workspace" && page.workspaceId === workspace.id}
+                  onClick={() => onNavigate({ kind: "workspace", workspaceId: workspace.id })}
+                />
+              ))}
+              <NavItem label="New workspace" icon={Plus} active={false} onClick={onNewWorkspace} />
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Coming later</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {comingLater.map(({ label, when, icon: Icon }) => (
+                <SidebarMenuItem key={label}>
+                  {/* aria-disabled, not disabled: the tooltip still needs hover and focus. */}
+                  <SidebarMenuButton
+                    aria-disabled
+                    className="aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed"
+                    tooltip={{ children: when, hidden: false }}
+                  >
+                    <Icon />
+                    <span>{label}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild tooltip={serviceState[connection].label}>
+              <div>
+                <span className="flex size-4 shrink-0 items-center justify-center">
+                  <span
+                    aria-hidden
+                    className={cn("size-2 rounded-full", serviceState[connection].dot)}
+                  />
+                </span>
+                <span className="text-xs">{serviceState[connection].label}</span>
+              </div>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  );
+}
+
+interface NavItemProps {
+  label: string;
+  icon: LucideIcon;
+  active: boolean;
+  onClick: () => void;
+}
+
+function NavItem({ label, icon: Icon, active, onClick }: NavItemProps) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={active} tooltip={label} onClick={onClick}>
+        <Icon />
+        <span>{label}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+interface WorkspaceItemProps {
+  name: string;
+  running: boolean;
+  active: boolean;
+  onClick: () => void;
+}
+
+function WorkspaceItem({ name, running, active, onClick }: WorkspaceItemProps) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={active}
+        tooltip={running ? `${name} (running)` : name}
+        onClick={onClick}
+      >
+        <FolderKanban />
+        <span>{name}</span>
+      </SidebarMenuButton>
+      {running && (
+        // On the icon's corner when the sidebar is collapsed to icons.
+        <span className="pointer-events-none absolute top-3 right-2 size-2 rounded-full bg-emerald-500 group-data-[collapsible=icon]:top-1 group-data-[collapsible=icon]:right-1">
+          <span className="sr-only">{name} has running services</span>
+        </span>
+      )}
+    </SidebarMenuItem>
+  );
+}

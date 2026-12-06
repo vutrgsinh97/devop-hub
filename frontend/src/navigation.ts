@@ -1,0 +1,26 @@
+// Pages are switched by local state; there is no router.
+export type Page =
+  | { kind: "overview" }
+  | { kind: "workspaces" }
+  | { kind: "workspace"; workspaceId: string; focus?: Focus }
+  | { kind: "logs" }
+  | { kind: "settings" };
+
+/** What the workspace page should open and select, e.g. after a search. */
+export interface Focus {
+  sourceId: string;
+  serviceId?: string;
+}
+
+export type Navigate = (page: Page) => void;
+
+/** A change to something saved, made in a dialog. */
+export type ManageRequest =
+  | { kind: "renameWorkspace" | "removeWorkspace"; workspaceId: string }
+  | { kind: "sourceSettings" | "removeSource"; workspaceId: string; sourceId: string }
+  | {
+      kind: "editService" | "removeService";
+      workspaceId: string;
+      sourceId: string;
+      serviceId: string;
+    };

@@ -1,0 +1,341 @@
+import { Fragment, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
+import { BranchName } from "@/components/BranchName";
+import { PortLinks } from "@/components/PortLinks";
+import { ServiceActions } from "@/components/ServiceActions";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Button } from "@/components/ui/button";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+import { formatCpu, formatRam, runningServices, runtimeOf, type Runtimes } from "@/metrics";
+import { isActive } from "@/serviceActions";
+import { groupSources, plural, searchServices, serviceLabel } from "@/sources";
+import type { Service, ServiceAction, Source } from "@/types";
+
+const COLUMNS = 8;
+const indents = ["", "pl-7", "pl-14"];
+
+interface SourceTableProps {
+  sources: Source[];
+  runtimes: Runtimes;
+  selectedId: string | undefined;
+  /** A source whose services are shown from the start. */
+  openSourceId: string | undefined;
+  /** Search text; blank lists everything. */
+  query: string;
+  onSelect: (serviceId: string) => void;
+  onAction: (service: Service, action: ServiceAction) => void;
+  sourceMenu: (source: Source) => MenuEntry[];
+  serviceMenu: (source: Source, service: Service) => MenuEntry[];
+}
+
+export function SourceTable({
+  sources,
+  runtimes,
+  selectedId,
+  openSourceId,
+  query,
+  onSelect,
+  onAction,
+  sourceMenu,
+  serviceMenu,
+}: SourceTableProps) {
+  // Groups start open, sources with several services start closed.
+  const [closedGroups, toggleGroup] = useToggleSet();
+  const [openSources, toggleSource] = useToggleSet(openSourceId);
+  // With a single source there is nothing to group: its services are the rows.
+  // A source left without services keeps a row of its own, which has its menu.
+  const flat = sources.length === 1 && sources[0].services.length > 0;
+  // A search opens whatever holds a match, without touching what the user opened or closed.
+  const found = searchServices(sources, query);
+  const searching = found !== undefined;
+  // The layout (rows, groups, their summaries) still comes from all sources.
+  const isListed = (source: Source) => !found || found.has(source.id);
+  const listedServices = (source: Source) =>
+    found ? (found.get(source.id) ?? []) : source.services;
+
+  function menuCell(name: string, entries: MenuEntry[]) {
+    return (
+      // Using the menu must not also select or toggle the row.
+      <TableCell className="w-10" onClick={(event) => event.stopPropagation()}>
+        <ActionMenu label={`More actions for ${name}`} entries={entries} />
+      </TableCell>
+    );
+  }
+
+  /** `standsForSource` is set on the row that is all there is of its source. */
+  function serviceRow(
+    source: Source,
+    service: Service,
+    title: string,
+    level: number,
+    standsForSource = false,
+  ) {
+    const entries = serviceMenu(source, service);
+    if (standsForSource) entries.push(...sourceMenu(source));
+    return (
+      <ServiceRow
+        key={service.id}
+        title={title}
+        // A row titled after its source still says which service it is, if the names differ.
+        serviceName={title === service.name ? undefined : service.name}
+        sourceBranch={standsForSource ? source.branch : null}
+        indent={indents[level]}
+        label={serviceLabel(source, service)}
+        service={service}
+        runtimes={runtimes}
+        selected={service.id === selectedId}
+        onSelect={onSelect}
+        onAction={onAction}
+        menuCell={menuCell(serviceLabel(source, service), entries)}
+      />
+    );
+  }
+
+  function sourceRows(source: Source) {
+    const [only, ...others] = source.services;
+    if (only && others.length === 0) return serviceRow(source, only, source.name, 1, true);
+
+    const open = searching || openSources.has(source.id);
+    return (
+      <Fragment key={source.id}>
+        <SourceRow
+          source={source}
+          runtimes={runtimes}
+          open={open}
+          onToggle={searching ? undefined : () => toggleSource(source.id)}
+          menuCell={menuCell(source.name, sourceMenu(source))}
+        />
+        {open &&
+          listedServices(source).map((service) => serviceRow(source, service, service.name, 2))}
+      </Fragment>
+    );
+  }
+
+  function bodyRows() {
+    if (!sources.some(isListed)) {
+      return (
+        <TableRow>
+          <TableCell colSpan={COLUMNS} className="py-6 text-center text-muted-foreground">
+            No services match
+          </TableCell>
+        </TableRow>
+      );
+    }
+    if (flat) {
+      return listedServices(sources[0]).map((service) =>
+        serviceRow(sources[0], service, service.name, 0),
+      );
+    }
+    return groupSources(sources).map((group) => {
+      const listed = group.sources.filter(isListed);
+      if (listed.length === 0) return null;
+      const open = searching || !closedGroups.has(group.folder);
+      const onToggle = searching ? undefined : () => toggleGroup(group.folder);
+      return (
+        <Fragment key={group.folder}>
+          <TableRow className={cn("bg-muted/50", onToggle && "cursor-pointer")} onClick={onToggle}>
+            <TableCell colSpan={COLUMNS}>
+              <ToggleButton open={open} locked={!onToggle}>
+                {group.label}
+                <span className="font-normal text-muted-foreground">
+                  {plural(group.sources.length, "source")}
+                </span>
+              </ToggleButton>
+            </TableCell>
+          </TableRow>
+          {open && listed.map(sourceRows)}
+        </Fragment>
+      );
+    });
+  }
+
+  return (
+    <Table aria-label={flat ? "Services" : "Sources"}>
+      {/* Sticky cells with an inner shadow: a collapsed row border would scroll away. */}
+      <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-card [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
+        <TableRow>
+          <TableHead>{flat ? "Service" : "Source"}</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>PID</TableHead>
+          <TableHead>Ports</TableHead>
+          <TableHead className="text-right">CPU</TableHead>
+          <TableHead className="text-right">RAM</TableHead>
+          <TableHead className="text-right">Actions</TableHead>
+          <TableHead>
+            <span className="sr-only">More actions</span>
+          </TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>{bodyRows()}</TableBody>
+    </Table>
+  );
+}
+
+function useToggleSet(initial?: string) {
+  const [values, setValues] = useState(() => new Set(initial ? [initial] : []));
+  function toggle(value: string) {
+    setValues((current) => {
+      const next = new Set(current);
+      if (!next.delete(value)) next.add(value);
+      return next;
+    });
+  }
+  return [values, toggle] as const;
+}
+
+/** The click is handled by the row; the button makes it reachable from the keyboard. */
+function ToggleButton({
+  open,
+  locked,
+  children,
+}: {
+  open: boolean;
+  /** Held open by a search. */
+  locked: boolean;
+  children: ReactNode;
+}) {
+  const Icon = open ? ChevronDown : ChevronRight;
+  return (
+    <button
+      type="button"
+      className={cn("flex items-center gap-2 font-medium", locked && "cursor-default")}
+      aria-expanded={open}
+      aria-disabled={locked || undefined}
+    >
+      <Icon className="size-4 text-muted-foreground" />
+      {children}
+    </button>
+  );
+}
+
+interface SourceRowProps {
+  source: Source;
+  runtimes: Runtimes;
+  open: boolean;
+  /** Missing while a search holds the source open. */
+  onToggle: (() => void) | undefined;
+  menuCell: ReactNode;
+}
+
+/** Summary of a source with several services; actions are on its service rows. */
+function SourceRow({ source, runtimes, open, onToggle, menuCell }: SourceRowProps) {
+  const running = runningServices(source.services, runtimes).map((service) =>
+    runtimeOf(runtimes, service),
+  );
+  const active = running.length > 0;
+
+  return (
+    <TableRow className={cn(onToggle && "cursor-pointer")} onClick={onToggle}>
+      <TableCell className={indents[1]}>
+        <ToggleButton open={open} locked={!onToggle}>
+          {source.name}
+        </ToggleButton>
+        <div className="flex items-center gap-2 pl-6 text-xs text-muted-foreground">
+          {plural(source.services.length, "service")}
+          <BranchName owner="Source" branch={source.branch} />
+        </div>
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        {running.length} / {source.services.length} running
+      </TableCell>
+      <TableCell className="font-mono">—</TableCell>
+      <TableCell className="font-mono">
+        <PortLinks ports={running.flatMap((runtime) => runtime.ports)} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {active ? formatCpu(running.reduce((sum, runtime) => sum + runtime.cpuPercent, 0)) : "—"}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {active ? formatRam(running.reduce((sum, runtime) => sum + runtime.ramMb, 0)) : "—"}
+      </TableCell>
+      <TableCell />
+      {menuCell}
+    </TableRow>
+  );
+}
+
+interface ServiceRowProps {
+  title: string;
+  serviceName: string | undefined;
+  /** Only for a row that stands for its source; the service's own branch comes with it. */
+  sourceBranch: string | null;
+  indent: string | undefined;
+  label: string;
+  service: Service;
+  runtimes: Runtimes;
+  selected: boolean;
+  onSelect: (serviceId: string) => void;
+  onAction: (service: Service, action: ServiceAction) => void;
+  menuCell: ReactNode;
+}
+
+function ServiceRow({
+  title,
+  serviceName,
+  sourceBranch,
+  indent,
+  label,
+  service,
+  runtimes,
+  selected,
+  onSelect,
+  onAction,
+  menuCell,
+}: ServiceRowProps) {
+  const runtime = runtimeOf(runtimes, service);
+  const active = isActive(runtime);
+
+  return (
+    <TableRow
+      className="cursor-pointer"
+      data-state={selected ? "selected" : undefined}
+      onClick={() => onSelect(service.id)}
+    >
+      <TableCell className={indent}>
+        {/* A real button so the row can also be selected from the keyboard. */}
+        <Button variant="link" className="h-auto px-0" aria-pressed={selected}>
+          {title}
+        </Button>
+        {(serviceName || sourceBranch || service.branch) && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            {serviceName && <span className="font-mono">{serviceName}</span>}
+            <BranchName owner="Source" branch={sourceBranch} />
+            <BranchName owner="Service" branch={service.branch} />
+          </div>
+        )}
+      </TableCell>
+      <TableCell>
+        <StatusBadge runtime={runtime} />
+      </TableCell>
+      <TableCell className="font-mono">{runtime.pid ?? "—"}</TableCell>
+      <TableCell className="font-mono">
+        <PortLinks ports={runtime.ports} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {active ? formatCpu(runtime.cpuPercent) : "—"}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {active ? formatRam(runtime.ramMb) : "—"}
+      </TableCell>
+      <TableCell>
+        <ServiceActions
+          service={service}
+          name={label}
+          runtime={runtime}
+          actions={["run", "stop", "restart", "build", "buildRestart"]}
+          onAction={onAction}
+        />
+      </TableCell>
+      {menuCell}
+    </TableRow>
+  );
+}

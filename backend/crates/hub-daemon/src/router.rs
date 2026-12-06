@@ -1,0 +1,56 @@
+use axum::Router;
+use axum::http::Uri;
+use axum::middleware;
+use axum::routing::{any, get, post, put};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::error::ApiError;
+use crate::{App, events, folders, host, services, workspaces};
+
+/// `port` is the one the router is served on.
+pub(crate) fn build(app: App, port: u16) -> Router {
+    let api = Router::new()
+        .route("/workspaces", get(workspaces::list).post(workspaces::add))
+        .route(
+            "/workspaces/{id}",
+            put(workspaces::rename).delete(workspaces::remove),
+        )
+        .route("/workspaces/{id}/sources", post(workspaces::add_source))
+        .route(
+            "/workspaces/{id}/sources/{source_id}",
+            put(workspaces::update_source).delete(workspaces::remove_source),
+        )
+        .route("/workspaces/{id}/stop", post(services::stop_workspace))
+        .route("/services/{id}/run", post(services::run))
+        .route("/services/{id}/stop", post(services::stop))
+        .route("/services/{id}/restart", post(services::restart))
+        .route("/services/{id}/build", post(services::build))
+        .route(
+            "/services/{id}/build-restart",
+            post(services::build_restart),
+        )
+        .route("/services/{id}/logs", get(services::logs))
+        .route("/runtime", get(services::runtime))
+        .route("/events", get(events::stream))
+        .route("/scan", post(folders::scan))
+        .route("/find-repos", post(folders::find_repos))
+        .route("/fs/dirs", get(folders::dirs))
+        // An unknown API path must not be answered with the web UI.
+        .fallback(unknown_path)
+        .method_not_allowed_fallback(|| async { ApiError::method_not_allowed() });
+
+    // Any other path belongs to the single-page UI, which does its own routing.
+    let ui = ServeDir::new(&app.ui_dir).fallback(ServeFile::new(app.ui_dir.join("index.html")));
+
+    Router::new()
+        .nest("/api", api)
+        // Nesting does not cover the prefix with a trailing slash.
+        .route("/api/", any(unknown_path))
+        .fallback_service(ui)
+        .layer(middleware::from_fn_with_state(port, host::require_local))
+        .with_state(app)
+}
+
+async fn unknown_path(uri: Uri) -> ApiError {
+    ApiError::not_found(format!("no such API path: {}", uri.path()))
+}

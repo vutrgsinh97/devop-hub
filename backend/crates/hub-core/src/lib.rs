@@ -1,0 +1,12 @@
+//! Data model and registry: workspaces, sources, services, status.
+
+mod error;
+mod model;
+mod registry;
+mod validate;
+
+pub use error::{Error, Result, ValidationError};
+pub use model::{
+    BuildResult, ExitReason, Service, ServiceRuntime, ServiceStatus, Source, Workspace,
+};
+pub use registry::{Registry, WORKSPACES_FILE, default_data_dir};

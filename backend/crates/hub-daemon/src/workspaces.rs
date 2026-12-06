@@ -1,0 +1,129 @@
+//! Saved workspaces and their sources. Nothing that still has a process or a build may
+//! be removed, or it could no longer be stopped.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use hub_core::{Service, ServiceStatus, Source, Workspace};
+use serde::Deserialize;
+
+use crate::error::{ApiError, ApiJson, ApiResult};
+use crate::views::{SourceView, WorkspaceView};
+use crate::{App, views};
+
+#[derive(Deserialize)]
+pub(crate) struct Name {
+    name: String,
+}
+
+pub(crate) async fn list(State(app): State<App>) -> ApiResult<Json<Vec<WorkspaceView>>> {
+    // Copied first, so that the registry is not held while folders are read.
+    let saved = app.registry().list().to_vec();
+    Ok(Json(views::workspaces(&app, saved).await?))
+}
+
+pub(crate) async fn add(
+    State(app): State<App>,
+    ApiJson(body): ApiJson<Name>,
+) -> ApiResult<(StatusCode, Json<WorkspaceView>)> {
+    let workspace = app.registry().add(body.name)?;
+    let view = views::workspace(&app, workspace).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+pub(crate) async fn rename(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Name>,
+) -> ApiResult<Json<WorkspaceView>> {
+    let workspace = app.registry().rename(&id, body.name)?;
+    Ok(Json(views::workspace(&app, workspace).await?))
+}
+
+pub(crate) async fn remove(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let mut registry = app.registry();
+    if let Some(workspace) = registry.get(&id) {
+        require_idle(
+            &app,
+            workspace.sources.iter().flat_map(|source| &source.services),
+        )?;
+    }
+    registry.remove(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn add_source(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    ApiJson(source): ApiJson<Source>,
+) -> ApiResult<(StatusCode, Json<SourceView>)> {
+    let source = app.registry().add_source(&id, source)?;
+    let view = views::source(&app, source).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+pub(crate) async fn update_source(
+    State(app): State<App>,
+    Path((id, source_id)): Path<(String, String)>,
+    ApiJson(mut source): ApiJson<Source>,
+) -> ApiResult<Json<SourceView>> {
+    source.id = source_id;
+    let source = replace_source(&app, &id, source)?;
+    Ok(Json(views::source(&app, source).await?))
+}
+
+/// Saves the new version of a source, unless it drops a service that is busy.
+fn replace_source(app: &App, id: &str, source: Source) -> ApiResult<Source> {
+    let mut registry = app.registry();
+    if let Some(saved) = find_source(registry.get(id), &source.id) {
+        let dropped = saved
+            .services
+            .iter()
+            .filter(|old| !source.services.iter().any(|new| new.id == old.id));
+        require_idle(app, dropped)?;
+    }
+    Ok(registry.update_source(id, source)?)
+}
+
+pub(crate) async fn remove_source(
+    State(app): State<App>,
+    Path((id, source_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let mut registry = app.registry();
+    if let Some(source) = find_source(registry.get(&id), &source_id) {
+        require_idle(&app, &source.services)?;
+    }
+    registry.remove_source(&id, &source_id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn find_source<'a>(workspace: Option<&'a Workspace>, source_id: &str) -> Option<&'a Source> {
+    workspace?
+        .sources
+        .iter()
+        .find(|source| source.id == source_id)
+}
+
+/// Refuses unless every service is stopped or exited, which excludes a running build.
+fn require_idle<'a>(app: &App, services: impl IntoIterator<Item = &'a Service>) -> ApiResult<()> {
+    let busy: Vec<String> = services
+        .into_iter()
+        .filter(|service| {
+            !matches!(
+                app.supervisor.runtime(&service.id).status,
+                ServiceStatus::Stopped | ServiceStatus::Exited { .. }
+            )
+        })
+        .map(|service| format!("\"{}\"", service.name))
+        .collect();
+    if busy.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::refused(format!(
+        "cannot remove services that are running or building: {}; stop them first",
+        busy.join(", ")
+    )))
+}
