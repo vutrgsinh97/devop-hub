@@ -1,7 +1,7 @@
 # devops-hub: notes and plan (DRAFT)
 
 - Created: 2026-12-04, from a planning session in dev-workbench-web.
-- Status: planning only. No code yet. Coding starts only after the user sends "Lock it in".
+- Status: v0.0.1 done (2026-12-06): code in repo, checks pass. Next: v0.0.2 (basic Git).
 - Old task notes (history, reuse scan): ~/Documents/agent-home/reports/dev-workbench-web/active/2026-11-25-app-scope/
 
 ## Purpose (user's answers, 2026-12-04)

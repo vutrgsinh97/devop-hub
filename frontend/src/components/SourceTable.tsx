@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
@@ -51,6 +51,11 @@ export function SourceTable({
   // Groups start open, sources with several services start closed.
   const [closedGroups, toggleGroup] = useToggleSet();
   const [openSources, toggleSource] = useToggleSet(openSourceId);
+  const tableRef = useRef<HTMLTableElement>(null);
+  // A new search starts at the top of the list; the table is the scroll box's only child.
+  useEffect(() => {
+    tableRef.current?.parentElement?.scrollTo({ top: 0 });
+  }, [query]);
   // With a single source there is nothing to group: its services are the rows.
   // A source left without services keeps a row of its own, which has its menu.
   const flat = sources.length === 1 && sources[0].services.length > 0;
@@ -159,7 +164,12 @@ export function SourceTable({
   }
 
   return (
-    <Table aria-label={flat ? "Services" : "Sources"}>
+    // The scroll box is the table's container: its top padding keeps the sticky header from covering a row scrolled into view.
+    <Table
+      ref={tableRef}
+      containerClassName="scroll-pt-10"
+      aria-label={flat ? "Services" : "Sources"}
+    >
       {/* Sticky cells with an inner shadow: a collapsed row border would scroll away. */}
       <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-card [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
         <TableRow>

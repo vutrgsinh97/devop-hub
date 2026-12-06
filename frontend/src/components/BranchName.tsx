@@ -16,7 +16,7 @@ export function BranchName({ branch, owner }: BranchNameProps) {
       title={`${owner} branch: ${branch}`}
     >
       <GitBranch aria-hidden className="size-3 shrink-0" />
-      <span className="sr-only">Branch </span>
+      <span className="sr-only">{owner} branch </span>
       <span className="truncate">{branch}</span>
     </span>
   );
