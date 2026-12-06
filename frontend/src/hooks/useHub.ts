@@ -7,6 +7,7 @@ import type {
   Service,
   ServiceAction,
   ServiceLog,
+  ServiceInfo,
   ServiceRuntime,
   Source,
   SourceDraft,
@@ -59,6 +60,7 @@ export function useHub() {
   const [logServiceId, watchLog] = useState<string>();
   const [log, setLog] = useState<ServiceLog>();
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [info, setInfo] = useState<ServiceInfo>();
   // Raised to replace a stream that may be dead without having reported it.
   const [streamEpoch, setStreamEpoch] = useState(0);
   const latestLoad = useRef(0);
@@ -168,6 +170,25 @@ export function useHub() {
     },
     [goOffline, notify],
   );
+
+  /** Like `fail`, with the message led by what was being done. */
+  const failDoing = useCallback(
+    (doing: string, error: unknown) => {
+      if (error instanceof api.UnreachableError) goOffline();
+      notify({ message: `${doing}: ${api.errorMessage(error)}` });
+    },
+    [goOffline, notify],
+  );
+
+  // The port and data folder are not known to the page; loaded whenever the service answers.
+  useEffect(() => {
+    if (connection !== "online") return;
+    api
+      .getInfo()
+      .then(setInfo)
+      // The sidebar and Settings fall back to what the page knows.
+      .catch(() => {});
+  }, [connection]);
 
   const runAction = useCallback(
     async (service: Service, action: ServiceAction) => {
@@ -283,6 +304,9 @@ export function useHub() {
     workspaces,
     runtimes,
     connection,
+    info,
+    refresh,
+    failDoing,
     log,
     watchLog,
     notices,

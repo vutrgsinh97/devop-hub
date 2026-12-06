@@ -78,7 +78,12 @@ impl Sandbox {
     }
 
     async fn start(&self) -> Daemon {
+        self.start_with(hub_git::Timeouts::default()).await
+    }
+
+    async fn start_with(&self, git_timeouts: hub_git::Timeouts) -> Daemon {
         let app = App::open(Options {
+            git_timeouts,
             data_dir: self.root().join("data"),
             home: self.home(),
             ui_dir: self.root().join("ui"),
@@ -851,5 +856,450 @@ async fn the_built_ui_is_served_once_it_exists() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
         assert_eq!(body["error"], "notFound", "{path}");
     }
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn info_names_the_version_the_port_and_the_data_folder() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let port: u16 = daemon.base.rsplit(':').next().unwrap().parse().unwrap();
+
+    let (status, info) = daemon.get("/api/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        info,
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "port": port,
+            "dataDir": sandbox.root().join("data"),
+        })
+    );
+    daemon.shut_down().await;
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A clone of a local bare repository in the home folder, as `home/<name>`.
+fn clone_with_origin(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let origin = sandbox.root().join("origin.git");
+    let seed = sandbox.root().join("seed");
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&seed).unwrap();
+    git(&origin, &["init", "--bare", "-b", "main"]);
+    git(&seed, &["init", "-b", "main"]);
+    fs::write(seed.join("file"), "1").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "first"]);
+    git(
+        &seed,
+        &["push", origin.to_str().unwrap(), "main:main", "main:uat"],
+    );
+    git(&sandbox.home(), &["clone", origin.to_str().unwrap(), name]);
+    sandbox.home().join(name)
+}
+
+#[tokio::test]
+async fn git_status_branches_and_actions_per_source() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let repo = clone_with_origin(&sandbox, "repo");
+    let plain = sandbox.folder("plain");
+    let workspace = daemon.workspace().await;
+    let (source, _) = daemon.source(&workspace, &repo, json!([])).await;
+    let (no_repo, _) = daemon.source(&workspace, &plain, json!([])).await;
+    let base = format!("/api/workspaces/{workspace}/sources/{source}/git");
+
+    let (status, all) = daemon
+        .get(&format!("/api/workspaces/{workspace}/git"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let clean = json!({
+        "branch": "main", "detached": false, "upstream": "origin/main",
+        "ahead": 0, "behind": 0, "changes": 0,
+    });
+    assert_eq!(
+        all,
+        json!({"sources": {source.as_str(): clean, no_repo.as_str(): null}, "services": {}})
+    );
+
+    let (status, branches) = daemon.get(&format!("{base}/branches")).await;
+    assert_eq!(status, StatusCode::OK, "{branches}");
+    assert_eq!(
+        branches,
+        json!({"branches": [
+            {"name": "main", "remote": false, "current": true},
+            {"name": "uat", "remote": true, "current": false},
+        ]})
+    );
+
+    let (status, fetched) = daemon.post(&format!("{base}/fetch"), json!(null)).await;
+    assert_eq!((status, &fetched), (StatusCode::OK, &clean));
+    let (status, pulled) = daemon.post(&format!("{base}/pull"), json!(null)).await;
+    assert_eq!((status, &pulled), (StatusCode::OK, &clean));
+
+    // A change blocks checkout and pull.
+    fs::write(repo.join("untracked"), "x").unwrap();
+    for (action, body) in [
+        ("checkout", json!({"branch": "uat"})),
+        ("pull", json!(null)),
+    ] {
+        let (status, error) = daemon.post(&format!("{base}/{action}"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {error}");
+        assert_eq!(error["error"], "refused");
+        assert_eq!(error["message"], "Commit or stash your changes first");
+    }
+    let (_, all) = daemon
+        .get(&format!("/api/workspaces/{workspace}/git"))
+        .await;
+    assert_eq!(all["sources"][&source]["changes"], 1);
+    fs::remove_file(repo.join("untracked")).unwrap();
+
+    let (status, error) = daemon
+        .post(&format!("{base}/checkout"), json!({"branch": "nope"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"], "badRequest");
+    let (status, _) = daemon.post(&format!("{base}/checkout"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, switched) = daemon
+        .post(&format!("{base}/checkout"), json!({"branch": "uat"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    assert_eq!(switched["branch"], "uat");
+    assert_eq!(switched["upstream"], "origin/uat");
+    // The plain branch read of the workspace list follows.
+    let (_, listed) = daemon.get("/api/workspaces").await;
+    assert_eq!(listed[0]["sources"][0]["branch"], "uat");
+
+    // No upstream.
+    git(&repo, &["switch", "-c", "local"]);
+    let (status, error) = daemon.post(&format!("{base}/pull"), json!(null)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"], "refused");
+    assert_eq!(error["message"], "No upstream branch");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn git_routes_answer_404_without_a_repository_workspace_or_source() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let plain = sandbox.folder("plain");
+    let workspace = daemon.workspace().await;
+    let (source, _) = daemon.source(&workspace, &plain, json!([])).await;
+    let base = format!("/api/workspaces/{workspace}/sources/{source}/git");
+
+    let (status, error) = daemon.get(&format!("{base}/branches")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert_eq!(error["error"], "notFound");
+    for action in ["fetch", "pull", "checkout"] {
+        let (status, error) = daemon
+            .post(&format!("{base}/{action}"), json!({"branch": "main"}))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}: {error}");
+        assert_eq!(error["error"], "notFound");
+    }
+
+    let unknown = [
+        "/api/workspaces/nope/git".to_owned(),
+        format!("/api/workspaces/nope/sources/{source}/git/branches"),
+        format!("/api/workspaces/{workspace}/sources/nope/git/branches"),
+    ];
+    for path in unknown {
+        let (status, error) = daemon.get(&path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {error}");
+        assert_eq!(error["error"], "notFound");
+    }
+    daemon.shut_down().await;
+}
+
+/// Makes `repo` fetch through an ssh command that writes the returned `started` file and
+/// then waits until the returned `release` file exists, when it fails.
+fn gated_ssh(sandbox: &Sandbox, repo: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let started = sandbox.root().join(format!("{name}.started"));
+    let release = sandbox.root().join(format!("{name}.release"));
+    let script = sandbox.root().join(format!("{name}-ssh.sh"));
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexit 1\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(
+        repo,
+        &["config", "core.sshCommand", script.to_str().unwrap()],
+    );
+    git(
+        repo,
+        &["remote", "set-url", "origin", "ssh://example.invalid/repo"],
+    );
+    (started, release)
+}
+
+/// Waits up to 5 seconds, and not longer than needed.
+async fn wait_for_file(path: &Path) {
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{} never appeared",
+            path.display()
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_second_git_action_on_a_source_is_a_conflict() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let repo = clone_with_origin(&sandbox, "repo");
+    let (started, release) = gated_ssh(&sandbox, &repo, "busy");
+    let workspace = daemon.workspace().await;
+    let (source, _) = daemon.source(&workspace, &repo, json!([])).await;
+    let fetch = format!("/api/workspaces/{workspace}/sources/{source}/git/fetch");
+
+    let first = daemon.post(&fetch, json!(null));
+    let second = async {
+        wait_for_file(&started).await;
+        let busy = daemon.post(&fetch, json!(null)).await;
+        // The first action ends once it is let go.
+        fs::write(&release, "").unwrap();
+        busy
+    };
+    let ((status, failed), (busy_status, busy)) = tokio::join!(first, second);
+
+    assert_eq!(busy_status, StatusCode::CONFLICT, "{busy}");
+    assert_eq!(busy["error"], "conflict");
+    assert_eq!(busy["message"], "Another Git action is running");
+    assert_eq!(status, StatusCode::CONFLICT, "{failed}");
+    assert_eq!(failed["error"], "refused");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_git_action_that_takes_too_long_is_refused_as_timed_out() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox
+        .start_with(hub_git::Timeouts {
+            fetch: Duration::from_millis(500),
+            ..hub_git::Timeouts::default()
+        })
+        .await;
+    let repo = clone_with_origin(&sandbox, "repo");
+    // Never released: only the timeout ends it.
+    gated_ssh(&sandbox, &repo, "slow");
+    let workspace = daemon.workspace().await;
+    let (source, _) = daemon.source(&workspace, &repo, json!([])).await;
+
+    let (status, error) = daemon
+        .post(
+            &format!("/api/workspaces/{workspace}/sources/{source}/git/fetch"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"], "refused");
+    assert_eq!(error["message"], "git timed out");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn services_in_one_own_repository_share_the_git_lock() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    // Two services in folders of the same repository, which is nested in the source's.
+    let parent = clone_with_origin(&sandbox, "parent");
+    let own = parent.join("own");
+    fs::create_dir_all(own.join("sub")).unwrap();
+    git(&own, &["init", "-b", "main"]);
+    git(
+        &own,
+        &["remote", "add", "origin", "ssh://example.invalid/own"],
+    );
+    let (started, release) = gated_ssh(&sandbox, &own, "shared");
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &parent,
+            json!([
+                {"name": "a", "cwd": own, "run": "true"},
+                {"name": "b", "cwd": own.join("sub"), "run": "true"},
+            ]),
+        )
+        .await;
+    let first_path = format!("/api/services/{}/git/fetch", services[0]);
+    let second_path = format!("/api/services/{}/git/fetch", services[1]);
+
+    let first = daemon.post(&first_path, json!(null));
+    let second = async {
+        wait_for_file(&started).await;
+        let busy = daemon.post(&second_path, json!(null)).await;
+        fs::write(&release, "").unwrap();
+        busy
+    };
+    let ((status, _), (busy_status, busy)) = tokio::join!(first, second);
+
+    assert_eq!(busy_status, StatusCode::CONFLICT, "{busy}");
+    assert_eq!(busy["error"], "conflict");
+    assert_eq!(status, StatusCode::CONFLICT);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn services_with_a_repository_of_their_own_have_git_too() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    // `parent` is a repository holding the services `api` (own repository, with the
+    // branch uat on origin) and `shared` (just a folder of the parent repository).
+    let parent = clone_with_origin(&sandbox, "parent");
+    let own = parent.join("api");
+    fs::create_dir(&own).unwrap();
+    let own_origin = sandbox.root().join("own-origin.git");
+    fs::create_dir(&own_origin).unwrap();
+    git(&own_origin, &["init", "--bare", "-b", "main"]);
+    git(&own, &["init", "-b", "main"]);
+    fs::write(own.join("file"), "1").unwrap();
+    git(&own, &["add", "."]);
+    git(&own, &["commit", "-m", "first"]);
+    git(
+        &own,
+        &["remote", "add", "origin", own_origin.to_str().unwrap()],
+    );
+    git(&own, &["push", "-u", "origin", "main", "main:uat"]);
+    let shared = parent.join("shared");
+    fs::create_dir(&shared).unwrap();
+
+    let workspace = daemon.workspace().await;
+    let (source, services) = daemon
+        .source(
+            &workspace,
+            &parent,
+            json!([
+                {"name": "api", "cwd": own, "run": "true"},
+                {"name": "shared", "cwd": shared, "run": "true"},
+            ]),
+        )
+        .await;
+    let (api, shared) = (&services[0], &services[1]);
+
+    let (status, all) = daemon
+        .get(&format!("/api/workspaces/{workspace}/git"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["sources"][&source]["branch"], "main");
+    // `api` is untracked in the parent repository: one change there, none of its own.
+    assert_eq!(all["sources"][&source]["changes"], 1);
+    assert_eq!(all["services"][api]["branch"], "main");
+    assert_eq!(all["services"][api]["changes"], 0);
+    assert!(all["services"].get(shared).is_none(), "{all}");
+
+    let base = format!("/api/services/{api}/git");
+    let (status, branches) = daemon.get(&format!("{base}/branches")).await;
+    assert_eq!(status, StatusCode::OK, "{branches}");
+    assert_eq!(branches["branches"][0]["name"], "main");
+    let (status, fetched) = daemon.post(&format!("{base}/fetch"), json!(null)).await;
+    assert_eq!(
+        (status, &fetched["branch"]),
+        (StatusCode::OK, &json!("main"))
+    );
+    let (status, switched) = daemon
+        .post(&format!("{base}/checkout"), json!({"branch": "uat"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    assert_eq!(switched["branch"], "uat");
+    let (status, pulled) = daemon.post(&format!("{base}/pull"), json!(null)).await;
+    assert_eq!((status, &pulled["branch"]), (StatusCode::OK, &json!("uat")));
+
+    // A change in its own repository blocks it.
+    fs::write(own.join("untracked"), "x").unwrap();
+    let (_, all) = daemon
+        .get(&format!("/api/workspaces/{workspace}/git"))
+        .await;
+    assert_eq!(all["services"][api]["changes"], 1);
+    for (action, body) in [
+        ("checkout", json!({"branch": "main"})),
+        ("pull", json!(null)),
+    ] {
+        let (status, error) = daemon.post(&format!("{base}/{action}"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {error}");
+        assert_eq!(error["error"], "refused");
+        assert_eq!(error["message"], "Commit or stash your changes first");
+    }
+
+    // No repository of its own, or no such service.
+    let shared_base = format!("/api/services/{shared}/git");
+    let (status, error) = daemon.get(&format!("{shared_base}/branches")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert_eq!(error["error"], "notFound");
+    assert_eq!(
+        error["message"],
+        "This service has no repository of its own"
+    );
+    for action in ["fetch", "pull", "checkout"] {
+        let (status, error) = daemon
+            .post(
+                &format!("{shared_base}/{action}"),
+                json!({"branch": "main"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}: {error}");
+    }
+    let (status, error) = daemon.get("/api/services/nope/git/branches").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn the_runtime_has_the_time_of_the_last_run_once_it_ran() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("web");
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([{"name": "web", "cwd": source, "run": "sleep 30"}]),
+        )
+        .await;
+    let id = &services[0];
+
+    let (_, runtime) = daemon.get("/api/runtime").await;
+    assert!(runtime[id].get("lastRunAt").is_none(), "{runtime}");
+    let (status, accepted) = daemon.action(id, "run").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    daemon.wait_for_status(id, "running").await;
+    let (_, runtime) = daemon.get("/api/runtime").await;
+    assert!(runtime[id]["lastRunAt"].as_u64().unwrap() > 0, "{runtime}");
+    daemon.action(id, "stop").await;
+    daemon.wait_for_status(id, "stopped").await;
     daemon.shut_down().await;
 }

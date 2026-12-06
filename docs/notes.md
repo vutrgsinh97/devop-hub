@@ -1,7 +1,7 @@
 # devops-hub: notes and plan (DRAFT)
 
 - Created: 2026-12-04, from a planning session in dev-workbench-web.
-- Status: v0.0.1 done (2026-12-06): code in repo, checks pass. Next: v0.0.2 (basic Git).
+- Status: v0.0.1 done (2026-12-06). v0.0.2 (basic Git) in progress (2026-12-06).
 - Old task notes (history, reuse scan): ~/Documents/agent-home/reports/dev-workbench-web/active/2026-11-25-app-scope/
 
 ## Purpose (user's answers, 2026-12-04)
@@ -43,6 +43,11 @@
 ### v0.0.2 — basic Git
 - Git per source (current branch already shown in v0.0.1): dirty or clean, ahead/behind; Fetch, Checkout an existing branch
   (quick "uat" button), Pull (fast-forward only). Block checkout/pull when there are uncommitted changes.
+- Also per service that is its own repo inside the source (user, 2026-12-06). Default order of
+  services: with changes first, then last run (Run / Restart / Build + Restart), re-sorted on reload only.
+- Known limits (accepted 2026-12-06): git never asks for a password (GIT_ASKPASS=true, ssh BatchMode),
+  so a remote that needs an interactive password or a custom askpass fails fast; BatchMode is
+  appended to the user's ssh command, so an unusual ssh command (shell operators, GIT_SSH only) may fail.
 
 ### v0.0.3 — agent access
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
@@ -76,6 +81,6 @@
   add fixture source → run → logs → stop → kill tree checked.
 
 ## Open
-- Exact list of "basic Git actions" beyond fetch/checkout/pull (v0.0.2).
+- Resolved: basic Git actions in v0.0.2 = fetch, checkout, pull only (user, 2026-12-06).
 - Confirm the code-mode MCP reading (v0.0.3).
 - How the phone connects (last version).

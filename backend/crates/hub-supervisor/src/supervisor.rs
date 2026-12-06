@@ -75,6 +75,7 @@ struct Entry {
     cpu_percent: f32,
     ram_mb: u64,
     last_build: Option<BuildResult>,
+    last_run_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +102,7 @@ impl Entry {
             cpu_percent: self.cpu_percent,
             ram_mb: self.ram_mb,
             last_build: self.last_build.clone(),
+            last_run_at: self.last_run_at,
         }
     }
 
@@ -191,6 +193,11 @@ impl Supervisor {
             } else {
                 entry.build = Some(build);
                 leftover_builds.push((service_id, build));
+            }
+        }
+        for (service_id, millis) in saved.last_runs {
+            if is_safe_id(&service_id) {
+                table.entry(service_id).or_default().last_run_at = Some(millis);
             }
         }
         state::save(&state_path, saved_state(&table))?;
@@ -471,6 +478,7 @@ impl Inner {
         };
         entry.phase = ServiceStatus::Running;
         entry.process = Some(Running { id, adopted: false });
+        entry.last_run_at = Some(now_millis());
         if !keep_build {
             entry.last_build = None;
         }
@@ -810,6 +818,9 @@ fn saved_state(table: &Table) -> State {
         }
         if let Some(build) = entry.build {
             state.builds.insert(service_id.clone(), build);
+        }
+        if let Some(millis) = entry.last_run_at {
+            state.last_runs.insert(service_id.clone(), millis);
         }
     }
     state

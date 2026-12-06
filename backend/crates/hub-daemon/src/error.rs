@@ -117,6 +117,21 @@ impl From<hub_supervisor::Error> for ApiError {
     }
 }
 
+impl From<hub_git::Error> for ApiError {
+    fn from(error: hub_git::Error) -> Self {
+        use hub_git::Error;
+        let message = error.to_string();
+        match error {
+            Error::UnknownBranch(_) => Self::bad_request(message),
+            Error::Busy => Self::conflict(message),
+            Error::Dirty | Error::NoUpstream | Error::Timeout | Error::Failed(_) => {
+                Self::refused(message)
+            }
+            Error::NotFound => Self::internal(message),
+        }
+    }
+}
+
 pub(crate) struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>

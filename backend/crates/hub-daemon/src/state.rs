@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use hub_core::{Registry, Service};
+use hub_git::Git;
 use hub_supervisor::{Config, Supervisor};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -20,6 +21,7 @@ pub struct Options {
     /// The built web UI. It may be missing.
     pub ui_dir: PathBuf,
     pub supervisor: Config,
+    pub git_timeouts: hub_git::Timeouts,
 }
 
 /// An accepted action that failed later, when its request had already been answered.
@@ -36,6 +38,8 @@ pub(crate) struct ActionFailure {
 pub struct App {
     registry: Arc<Mutex<Registry>>,
     pub(crate) supervisor: Supervisor,
+    pub(crate) git: Git,
+    pub(crate) data_dir: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) ui_dir: PathBuf,
     pub(crate) failures: broadcast::Sender<ActionFailure>,
@@ -52,6 +56,8 @@ impl App {
         Ok(Self {
             registry: Arc::new(Mutex::new(registry)),
             supervisor,
+            git: Git::with_timeouts(options.git_timeouts),
+            data_dir: options.data_dir,
             home: options.home,
             ui_dir: options.ui_dir,
             failures: broadcast::Sender::new(FAILURE_CAPACITY),

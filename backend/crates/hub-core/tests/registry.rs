@@ -534,6 +534,7 @@ fn runtime_json_is_stable() {
             interrupted: false,
             finished_at: 5,
         }),
+        last_run_at: Some(9),
     };
     let interrupted = BuildResult {
         ok: false,
@@ -558,7 +559,7 @@ fn runtime_json_is_stable() {
     let json = serde_json::to_string(&runtime).unwrap();
     assert_eq!(
         json,
-        r#"{"status":{"state":"exited","signal":"SIGKILL"},"pid":7,"ports":[3000],"cpuPercent":1.5,"ramMb":20,"lastBuild":{"ok":false,"code":1,"finishedAt":5}}"#
+        r#"{"status":{"state":"exited","signal":"SIGKILL"},"pid":7,"ports":[3000],"cpuPercent":1.5,"ramMb":20,"lastBuild":{"ok":false,"code":1,"finishedAt":5},"lastRunAt":9}"#
     );
     assert_eq!(
         serde_json::from_str::<ServiceRuntime>(&json).unwrap(),

@@ -241,6 +241,7 @@ mod tests {
             home: dir.path().to_owned(),
             ui_dir: dir.path().join("ui"),
             supervisor: Config::default(),
+            git_timeouts: hub_git::Timeouts::default(),
         })
         .unwrap();
 

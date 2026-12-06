@@ -2,10 +2,15 @@ import { OFFLINE_MESSAGE } from "@/appInfo";
 import { absoluteCwd, relativeCwd } from "@/sources";
 import type {
   EditedService,
+  GitBranch,
+  GitStatus,
+  GitStatuses,
+  GitTarget,
   SavedService,
   Service,
   ServiceAction,
   ServiceDraft,
+  ServiceInfo,
   ServiceRuntime,
   Source,
   SourceDraft,
@@ -193,6 +198,50 @@ export function runServiceAction(
   action: ServiceAction,
 ): Promise<ServiceRuntime> {
   return request("POST", `/api/services/${encodeURIComponent(serviceId)}/${actionPaths[action]}`);
+}
+
+export function getInfo(): Promise<ServiceInfo> {
+  return request("GET", "/api/info");
+}
+
+export function getGitStatuses(workspaceId: string): Promise<GitStatuses> {
+  return request("GET", `${workspacePath(workspaceId)}/git`);
+}
+
+/** Source and service repositories have the same routes under different parents. */
+function gitPath(workspaceId: string, target: GitTarget): string {
+  const parent =
+    target.kind === "source"
+      ? sourcePath(workspaceId, target.id)
+      : `/api/services/${encodeURIComponent(target.id)}`;
+  return `${parent}/git`;
+}
+
+export async function listBranches(workspaceId: string, target: GitTarget): Promise<GitBranch[]> {
+  const { branches } = await request<{ branches: GitBranch[] }>(
+    "GET",
+    `${gitPath(workspaceId, target)}/branches`,
+  );
+  return branches;
+}
+
+export type GitAction = "fetch" | "pull";
+
+/** Fetch and pull take no body; both answer with the new status. */
+export function runGitAction(
+  workspaceId: string,
+  target: GitTarget,
+  action: GitAction,
+): Promise<GitStatus> {
+  return request("POST", `${gitPath(workspaceId, target)}/${action}`);
+}
+
+export function checkoutBranch(
+  workspaceId: string,
+  target: GitTarget,
+  branch: string,
+): Promise<GitStatus> {
+  return request("POST", `${gitPath(workspaceId, target)}/checkout`, { branch });
 }
 
 export function stopWorkspace(workspaceId: string): Promise<StopResult> {

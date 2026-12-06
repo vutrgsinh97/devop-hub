@@ -62,6 +62,45 @@ export function groupSources(sources: Source[]): SourceGroup[] {
   return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
+/** Position of each service among its source's services, by service id. */
+export type ServiceRanks = ReadonlyMap<string, number>;
+
+interface RankInputs {
+  /** Whether the service's own repository has changes; false without one. */
+  hasChanges: (service: Service) => boolean;
+  /** When the service was last started, if ever. */
+  lastRunAt: (service: Service) => number | undefined;
+}
+
+/**
+ * Default order inside each source: services with changes first, then the most recently run,
+ * then the never-run ones by name. Computed once per load so rows do not jump around.
+ */
+export function rankServices(sources: Source[], { hasChanges, lastRunAt }: RankInputs): ServiceRanks {
+  const ranks = new Map<string, number>();
+  for (const source of sources) {
+    const keyed = source.services.map((service) => ({
+      service,
+      changes: hasChanges(service),
+      ran: lastRunAt(service),
+    }));
+    keyed.sort(
+      (a, b) =>
+        Number(b.changes) - Number(a.changes) ||
+        (b.ran ?? -1) - (a.ran ?? -1) ||
+        a.service.name.localeCompare(b.service.name),
+    );
+    keyed.forEach(({ service }, index) => ranks.set(service.id, index));
+  }
+  return ranks;
+}
+
+/** A copy of the services in rank order; a service without a rank goes last. */
+export function inRankOrder(services: Service[], ranks: ServiceRanks): Service[] {
+  const rank = (service: Service) => ranks.get(service.id) ?? Number.MAX_SAFE_INTEGER;
+  return [...services].sort((a, b) => rank(a) - rank(b));
+}
+
 export function servicesOf(workspace: Workspace): { source: Source; service: Service }[] {
   return workspace.sources.flatMap((source) =>
     source.services.map((service) => ({ source, service })),

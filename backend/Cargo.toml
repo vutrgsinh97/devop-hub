@@ -3,17 +3,19 @@ resolver = "3"
 members = [
     "crates/hub-core",
     "crates/hub-discovery",
+    "crates/hub-git",
     "crates/hub-supervisor",
     "crates/hub-daemon",
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 
 [workspace.dependencies]
 hub-core = { path = "crates/hub-core" }
 hub-discovery = { path = "crates/hub-discovery" }
+hub-git = { path = "crates/hub-git" }
 hub-supervisor = { path = "crates/hub-supervisor" }
 anyhow = "1"
 axum = "0.8"

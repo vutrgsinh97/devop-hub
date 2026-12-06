@@ -5,10 +5,12 @@ use axum::routing::{any, get, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::ApiError;
-use crate::{App, events, folders, host, services, workspaces};
+use crate::info::Info;
+use crate::{App, events, folders, git, host, info, services, workspaces};
 
 /// `port` is the one the router is served on.
 pub(crate) fn build(app: App, port: u16) -> Router {
+    let info = Info::new(port, app.data_dir.clone());
     let api = Router::new()
         .route("/workspaces", get(workspaces::list).post(workspaces::add))
         .route(
@@ -21,6 +23,24 @@ pub(crate) fn build(app: App, port: u16) -> Router {
             put(workspaces::update_source).delete(workspaces::remove_source),
         )
         .route("/workspaces/{id}/stop", post(services::stop_workspace))
+        .route("/workspaces/{id}/git", get(git::statuses))
+        .route(
+            "/workspaces/{id}/sources/{source_id}/git/branches",
+            get(git::branches),
+        )
+        .route(
+            "/workspaces/{id}/sources/{source_id}/git/fetch",
+            post(git::fetch),
+        )
+        .route(
+            "/workspaces/{id}/sources/{source_id}/git/pull",
+            post(git::pull),
+        )
+        .route(
+            "/workspaces/{id}/sources/{source_id}/git/checkout",
+            post(git::checkout),
+        )
+        .route("/info", get(move || info::get(info.clone())))
         .route("/services/{id}/run", post(services::run))
         .route("/services/{id}/stop", post(services::stop))
         .route("/services/{id}/restart", post(services::restart))
@@ -29,6 +49,10 @@ pub(crate) fn build(app: App, port: u16) -> Router {
             "/services/{id}/build-restart",
             post(services::build_restart),
         )
+        .route("/services/{id}/git/branches", get(git::service_branches))
+        .route("/services/{id}/git/fetch", post(git::service_fetch))
+        .route("/services/{id}/git/pull", post(git::service_pull))
+        .route("/services/{id}/git/checkout", post(git::service_checkout))
         .route("/services/{id}/logs", get(services::logs))
         .route("/runtime", get(services::runtime))
         .route("/events", get(events::stream))

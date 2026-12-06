@@ -717,3 +717,41 @@ async fn logs_are_rotated_while_the_service_runs() {
     assert!(!sandbox.data().join("logs/chatty.log.2").exists());
     supervisor.stop("chatty").await.unwrap();
 }
+
+#[tokio::test]
+async fn the_time_of_the_last_run_is_set_by_run_restart_and_build_restart_only() {
+    let sandbox = Sandbox::new();
+    let supervisor = sandbox.open();
+    let mut service = sandbox.service("web", SLEEP);
+    service.build = Some("true".into());
+    assert_eq!(supervisor.runtime("web").last_run_at, None);
+
+    // A build alone does not count.
+    assert!(supervisor.build(&service).await.unwrap().ok);
+    assert_eq!(supervisor.runtime("web").last_run_at, None);
+
+    supervisor.run(&service).await.unwrap();
+    let after_run = supervisor.runtime("web").last_run_at.expect("set by run");
+    sleep(Duration::from_millis(5)).await;
+    supervisor.restart(&service).await.unwrap();
+    let after_restart = supervisor.runtime("web").last_run_at.unwrap();
+    assert!(after_restart > after_run);
+    sleep(Duration::from_millis(5)).await;
+    assert!(supervisor.build_restart(&service).await.unwrap().ok);
+    let after_build_restart = supervisor.runtime("web").last_run_at.unwrap();
+    assert!(after_build_restart > after_restart);
+
+    // Stopping keeps it, and a new supervisor reads it from the state file.
+    supervisor.stop("web").await.unwrap();
+    assert_eq!(
+        supervisor.runtime("web").last_run_at,
+        Some(after_build_restart)
+    );
+    drop(supervisor);
+    let reopened = sandbox.open();
+    assert_eq!(
+        reopened.runtime("web").last_run_at,
+        Some(after_build_restart)
+    );
+    assert_eq!(reopened.runtime("web").status, ServiceStatus::Stopped);
+}

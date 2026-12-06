@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use hub_core::Service;
 
-pub use branch::{current_branch, nested_branch};
+pub use branch::{current_branch, nested_branch, repository_root};
 pub use repos::find_repos;
 
 const MAX_SCAN_DEPTH: usize = 2;

@@ -1,14 +1,18 @@
-import { useState } from "react";
-import { FolderPlus, Plus, Square } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { FolderPlus, Loader, Plus, Square } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
+import { CheckoutDialog } from "@/components/CheckoutDialog";
 import { EmptyState } from "@/components/EmptyState";
+import { GitMarks } from "@/components/GitMarks";
 import { ListSearch } from "@/components/ListSearch";
 import { LogViewer } from "@/components/LogViewer";
 import { PageHeading } from "@/components/PageHeading";
 import { SourceTable } from "@/components/SourceTable";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { gitKey, gitMenu } from "@/git";
+import { useGit } from "@/hooks/useGit";
 import {
   canStopWorkspace,
   runningServices,
@@ -18,15 +22,26 @@ import {
 } from "@/metrics";
 import type { Focus, ManageRequest } from "@/navigation";
 import { canRemove } from "@/serviceActions";
-import { groupSources, plural, serviceLabel, servicesOf } from "@/sources";
-import type { Service, ServiceAction, ServiceLog, ServiceRuntime, Workspace } from "@/types";
+import { groupSources, inRankOrder, plural, rankServices, serviceLabel, servicesOf } from "@/sources";
+import type {
+  GitStatus,
+  GitTarget,
+  Service,
+  ServiceAction,
+  ServiceLog,
+  ServiceRuntime,
+  Source,
+  Workspace,
+} from "@/types";
 
 function sourceMenu(
   workspaceId: string,
   sourceId: string,
   onManage: (request: ManageRequest) => void,
+  gitEntries: MenuEntry[],
 ): MenuEntry[] {
   return [
+    ...gitEntries,
     {
       label: "Source settings",
       onSelect: () => onManage({ kind: "sourceSettings", workspaceId, sourceId }),
@@ -43,9 +58,11 @@ function serviceMenu(
   target: { workspaceId: string; sourceId: string; serviceId: string },
   runtime: ServiceRuntime,
   onManage: (request: ManageRequest) => void,
+  gitEntries: MenuEntry[],
 ): MenuEntry[] {
   const removable = canRemove(runtime);
   return [
+    ...gitEntries,
     { label: "Edit service", onSelect: () => onManage({ kind: "editService", ...target }) },
     {
       label: removable ? "Remove service" : "Remove service (stop it first)",
@@ -66,6 +83,9 @@ interface WorkspacePageProps {
   onStopWorkspace: (workspace: Workspace) => void;
   onAddSource: () => void;
   onManage: (request: ManageRequest) => void;
+  /** A Git action changed a repository: the workspace has to be loaded again. */
+  onGitChanged: () => void;
+  onGitFailed: (doing: string, error: unknown) => void;
 }
 
 export function WorkspacePage({
@@ -78,6 +98,8 @@ export function WorkspacePage({
   onStopWorkspace,
   onAddSource,
   onManage,
+  onGitChanged,
+  onGitFailed,
 }: WorkspacePageProps) {
   const [serviceId, setServiceId] = useState(
     () =>
@@ -85,12 +107,31 @@ export function WorkspacePage({
       workspace.sources.find((source) => source.id === focus?.sourceId)?.services[0]?.id,
   );
   const [query, setQuery] = useState("");
+  const [checkingOut, setCheckingOut] = useState<GitTarget>();
   const { sources } = workspace;
+  const git = useGit({
+    workspaceId: workspace.id,
+    sources,
+    onChanged: onGitChanged,
+    onFailed: onGitFailed,
+  });
+  // The order is worked out when the workspace or the Git status loads; status events and Run
+  // clicks change `runtimes` only, so they do not move rows.
+  const latestRuntimes = useRef(runtimes);
+  latestRuntimes.current = runtimes;
+  const ranks = useMemo(
+    () =>
+      rankServices(sources, {
+        hasChanges: (service) => (git.statuses.services[service.id]?.changes ?? 0) > 0,
+        lastRunAt: (service) => latestRuntimes.current[service.id]?.lastRunAt,
+      }),
+    [sources, git.statuses],
+  );
   const items = servicesOf(workspace);
   // Without a choice, the logs follow the first row of the table.
   const firstShown = groupSources(sources)
     .flatMap((group) => group.sources)
-    .flatMap((source) => source.services)[0]?.id;
+    .flatMap((source) => inRankOrder(source.services, ranks))[0]?.id;
   const selected =
     items.find((item) => item.service.id === serviceId) ??
     items.find((item) => item.service.id === firstShown);
@@ -104,6 +145,43 @@ export function WorkspacePage({
   const branch = sources.length === 1 ? sources[0].branch : null;
 
   const workspaceId = workspace.id;
+  /** Branches are loaded when a menu opens, so the "uat" entry is known by then. */
+  const loadBranches = (target: GitTarget) => git.loadBranches(target).catch(() => {});
+  const sourceTarget = (source: Source): GitTarget => ({
+    kind: "source",
+    id: source.id,
+    name: source.name,
+  });
+  const serviceTarget = (source: Source, service: Service): GitTarget => ({
+    kind: "service",
+    id: service.id,
+    name: serviceLabel(source, service),
+  });
+  const gitEntries = (
+    target: GitTarget,
+    status: GitStatus | null | undefined,
+    statusUnknown = false,
+  ) =>
+    gitMenu({
+      status,
+      statusUnknown,
+      busy: git.busy.has(gitKey(target)),
+      branches: git.branches[gitKey(target)],
+      onFetch: () => void git.runAction(target, "fetch"),
+      onPull: () => void git.runAction(target, "pull"),
+      onCheckoutDialog: () => setCheckingOut(target),
+      onCheckout: (branch) =>
+        git
+          .checkout(target, branch)
+          .catch((error) => onGitFailed(`Checkout failed for ${target.name}`, error)),
+    });
+  const sourceEntries = (source: Source) =>
+    sourceMenu(
+      workspaceId,
+      source.id,
+      onManage,
+      gitEntries(sourceTarget(source), git.statuses.sources[source.id]),
+    );
   const menu: MenuEntry[] = [
     {
       label: "Rename workspace",
@@ -116,7 +194,7 @@ export function WorkspacePage({
     },
   ];
   // For the same reason its menu entries are in the workspace menu.
-  if (sources.length === 1) menu.push(...sourceMenu(workspaceId, sources[0].id, onManage));
+  if (sources.length === 1) menu.push(...sourceEntries(sources[0]));
 
   return (
     <>
@@ -129,7 +207,15 @@ export function WorkspacePage({
               {counts.join(" · ")}
               {branch && " ·"}
             </span>
-            <BranchName owner="Source" branch={branch} />
+            <span className="flex min-w-0 items-center gap-2">
+              <BranchName owner="Source" branch={branch} />
+              {sources.length === 1 && (
+                <GitMarks
+                  status={git.statuses.sources[sources[0].id]}
+                  busy={git.busy.has(gitKey(sourceTarget(sources[0])))}
+                />
+              )}
+            </span>
           </span>
         }
       >
@@ -146,7 +232,13 @@ export function WorkspacePage({
             <Square />
             Stop workspace
           </Button>
-          <ActionMenu label={`More actions for ${workspace.name}`} entries={menu} />
+          <ActionMenu
+            label={`More actions for ${workspace.name}`}
+            entries={menu}
+            onOpen={
+              sources.length === 1 ? () => void loadBranches(sourceTarget(sources[0])) : undefined
+            }
+          />
         </div>
       </PageHeading>
       {sources.length === 0 ? (
@@ -156,6 +248,13 @@ export function WorkspacePage({
           description="Add a source folder to see its services and run, stop or build them here."
           actionLabel="Add source"
           onAction={onAddSource}
+        />
+      ) : !git.loaded ? (
+        // Rows are ordered by Git status: showing them before it loads would move them once.
+        <EmptyState
+          icon={Loader}
+          title="Loading"
+          description="Reading the Git status of the sources…"
         />
       ) : (
         <>
@@ -171,12 +270,25 @@ export function WorkspacePage({
                 query={query}
                 onSelect={setServiceId}
                 onAction={onAction}
-                sourceMenu={(source) => sourceMenu(workspaceId, source.id, onManage)}
+                gitStatuses={git.statuses}
+                gitBusy={git.busy}
+                ranks={ranks}
+                onMenuOpen={(source) => void loadBranches(sourceTarget(source))}
+                onServiceMenuOpen={(source, service) =>
+                  void loadBranches(serviceTarget(source, service))
+                }
+                sourceMenu={sourceEntries}
                 serviceMenu={(source, service) =>
                   serviceMenu(
                     { workspaceId, sourceId: source.id, serviceId: service.id },
                     runtimeOf(runtimes, service),
                     onManage,
+                    gitEntries(
+                      serviceTarget(source, service),
+                      git.statuses.services[service.id],
+                      // Listed with null: it has a repository, the status failed.
+                      service.id in git.statuses.services && !git.statuses.services[service.id],
+                    ),
                   )
                 }
               />
@@ -191,6 +303,14 @@ export function WorkspacePage({
           />
         </>
       )}
+      <CheckoutDialog
+        target={checkingOut}
+        busyKeys={git.busy}
+        branches={git.branches}
+        onLoadBranches={git.loadBranches}
+        onCheckout={git.checkout}
+        onClose={() => setCheckingOut(undefined)}
+      />
     </>
   );
 }

@@ -10,6 +10,7 @@ dirs.workspace = true
 futures-core.workspace = true
 hub-core.workspace = true
 hub-discovery.workspace = true
+hub-git.workspace = true
 hub-supervisor.workspace = true
 serde.workspace = true
 serde_json.workspace = true

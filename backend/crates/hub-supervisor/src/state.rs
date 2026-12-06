@@ -21,6 +21,9 @@ pub(crate) struct State {
     /// Optional, so that files written before builds were recorded stay valid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub builds: BTreeMap<String, ProcId>,
+    /// When each service was last started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_runs: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,8 +95,13 @@ mod tests {
         assert_eq!(state.services["web"], web);
         assert!(state.builds.is_empty());
 
+        assert!(state.last_runs.is_empty());
+
         state.builds.insert("web".into(), web);
+        state.last_runs.insert("web".into(), 123);
         save(&path, state).unwrap();
-        assert_eq!(load(&path).unwrap().builds["web"], web);
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.builds["web"], web);
+        assert_eq!(loaded.last_runs["web"], 123);
     }
 }

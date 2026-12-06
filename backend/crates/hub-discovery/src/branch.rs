@@ -29,7 +29,7 @@ pub fn nested_branch(path: &Path, source: &Path, home: &Path) -> Option<String> 
 
 /// The nearest folder going up from `path` that has a `.git`, readable or not: a broken
 /// one must not pass for the repository around it.
-fn repository_root(path: &Path, home: &Path) -> Option<PathBuf> {
+pub fn repository_root(path: &Path, home: &Path) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
     let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
     for dir in path.ancestors() {

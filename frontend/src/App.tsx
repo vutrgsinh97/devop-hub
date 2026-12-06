@@ -52,7 +52,7 @@ export default function App() {
   }
 
   function renderPage() {
-    if (page.kind === "settings") return <SettingsPage />;
+    if (page.kind === "settings") return <SettingsPage info={hub.info} />;
     if (!loaded) {
       return connection === "offline" ? (
         <EmptyState icon={ServerOff} title="Cannot reach devops-hub" description={OFFLINE_MESSAGE} />
@@ -103,6 +103,8 @@ export default function App() {
               onStopWorkspace={hub.stopWorkspace}
               onAddSource={() => setAddingTo(workspace.id)}
               onManage={setManaging}
+              onGitChanged={() => void hub.refresh()}
+              onGitFailed={hub.failDoing}
             />
           );
         }
@@ -123,6 +125,7 @@ export default function App() {
       <AppSidebar
         page={page}
         connection={connection}
+        info={hub.info}
         workspaces={workspaces}
         runtimes={runtimes}
         onNavigate={navigate}

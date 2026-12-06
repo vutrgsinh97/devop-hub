@@ -3,7 +3,6 @@ import {
   Bot,
   Container,
   FolderKanban,
-  GitBranch,
   LayoutDashboard,
   Plus,
   Rocket,
@@ -25,30 +24,36 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
-import { APP_NAME, APP_VERSION, SERVICE_ADDRESS } from "@/appInfo";
+import { APP_NAME, serviceAddress, versionLabel } from "@/appInfo";
 import type { Connection } from "@/hooks/useHub";
 import { cn } from "@/lib/utils";
 import { runningServices, workspaceServices, type Runtimes } from "@/metrics";
 import type { Navigate, Page } from "@/navigation";
-import type { Workspace } from "@/types";
+import type { ServiceInfo, Workspace } from "@/types";
 
 const comingLater: { label: string; when: string; icon: LucideIcon }[] = [
-  { label: "Git", when: "Planned for v0.0.2", icon: GitBranch },
   { label: "Agents", when: "Planned for v0.0.3", icon: Bot },
   { label: "Docker", when: "Later version", icon: Container },
   { label: "Deploy", when: "Later version", icon: Rocket },
   { label: "Monitoring", when: "Later version", icon: Activity },
 ];
 
-const serviceState: Record<Connection, { label: string; dot: string }> = {
-  connecting: { label: `Connecting to ${SERVICE_ADDRESS}`, dot: "animate-pulse bg-amber-500" },
-  online: { label: `Running on ${SERVICE_ADDRESS}`, dot: "bg-emerald-500" },
-  offline: { label: `Not running on ${SERVICE_ADDRESS}`, dot: "bg-destructive" },
-};
+function serviceState(connection: Connection, address: string): { label: string; dot: string } {
+  switch (connection) {
+    case "connecting":
+      return { label: `Connecting to ${address}`, dot: "animate-pulse bg-amber-500" };
+    case "online":
+      return { label: `Running on ${address}`, dot: "bg-emerald-500" };
+    case "offline":
+      return { label: `Not running on ${address}`, dot: "bg-destructive" };
+  }
+}
 
 interface AppSidebarProps {
   page: Page;
   connection: Connection;
+  /** Undefined until the service has answered once. */
+  info: ServiceInfo | undefined;
   workspaces: Workspace[];
   runtimes: Runtimes;
   onNavigate: Navigate;
@@ -58,11 +63,13 @@ interface AppSidebarProps {
 export function AppSidebar({
   page,
   connection,
+  info,
   workspaces,
   runtimes,
   onNavigate,
   onNewWorkspace,
 }: AppSidebarProps) {
+  const state = serviceState(connection, serviceAddress(info));
   return (
     <Sidebar collapsible="icon" variant="inset">
       <SidebarHeader>
@@ -74,7 +81,7 @@ export function AppSidebar({
               </span>
               <span className="grid leading-tight">
                 <span className="font-semibold">{APP_NAME}</span>
-                <span className="text-xs text-muted-foreground">{APP_VERSION}</span>
+                <span className="text-xs text-muted-foreground">{versionLabel(info)}</span>
               </span>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -151,15 +158,12 @@ export function AppSidebar({
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild tooltip={serviceState[connection].label}>
+            <SidebarMenuButton asChild tooltip={state.label}>
               <div>
                 <span className="flex size-4 shrink-0 items-center justify-center">
-                  <span
-                    aria-hidden
-                    className={cn("size-2 rounded-full", serviceState[connection].dot)}
-                  />
+                  <span aria-hidden className={cn("size-2 rounded-full", state.dot)} />
                 </span>
-                <span className="text-xs">{serviceState[connection].label}</span>
+                <span className="text-xs">{state.label}</span>
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>

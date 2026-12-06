@@ -4,7 +4,9 @@
 mod error;
 mod events;
 mod folders;
+mod git;
 mod host;
+mod info;
 mod router;
 mod services;
 mod state;

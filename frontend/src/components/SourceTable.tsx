@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
+import { GitMarks } from "@/components/GitMarks";
 import { PortLinks } from "@/components/PortLinks";
 import { ServiceActions } from "@/components/ServiceActions";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -17,8 +18,16 @@ import {
 import { cn } from "@/lib/utils";
 import { formatCpu, formatRam, runningServices, runtimeOf, type Runtimes } from "@/metrics";
 import { isActive } from "@/serviceActions";
-import { groupSources, plural, searchServices, serviceLabel } from "@/sources";
-import type { Service, ServiceAction, Source } from "@/types";
+import { gitKey } from "@/git";
+import {
+  groupSources,
+  inRankOrder,
+  plural,
+  searchServices,
+  serviceLabel,
+  type ServiceRanks,
+} from "@/sources";
+import type { GitStatus, GitStatuses, Service, ServiceAction, Source } from "@/types";
 
 const COLUMNS = 8;
 const indents = ["", "pl-7", "pl-14"];
@@ -35,6 +44,15 @@ interface SourceTableProps {
   onAction: (service: Service, action: ServiceAction) => void;
   sourceMenu: (source: Source) => MenuEntry[];
   serviceMenu: (source: Source, service: Service) => MenuEntry[];
+  gitStatuses: GitStatuses;
+  /** Keys (see `gitKey`) of the repositories with a Git action running. */
+  gitBusy: ReadonlySet<string>;
+  /** A source's menu opened: its Git entries may need data. */
+  onMenuOpen: (source: Source) => void;
+  /** Same for a service with a repository of its own. */
+  onServiceMenuOpen: (source: Source, service: Service) => void;
+  /** Order of the services inside their sources, fixed until the next load. */
+  ranks: ServiceRanks;
 }
 
 export function SourceTable({
@@ -47,6 +65,11 @@ export function SourceTable({
   onAction,
   sourceMenu,
   serviceMenu,
+  gitStatuses,
+  gitBusy,
+  onMenuOpen,
+  onServiceMenuOpen,
+  ranks,
 }: SourceTableProps) {
   // Groups start open, sources with several services start closed.
   const [closedGroups, toggleGroup] = useToggleSet();
@@ -64,17 +87,37 @@ export function SourceTable({
   const searching = found !== undefined;
   // The layout (rows, groups, their summaries) still comes from all sources.
   const isListed = (source: Source) => !found || found.has(source.id);
+  // A search filters the list but keeps its order.
   const listedServices = (source: Source) =>
-    found ? (found.get(source.id) ?? []) : source.services;
+    inRankOrder(found ? (found.get(source.id) ?? []) : source.services, ranks);
 
-  function menuCell(name: string, entries: MenuEntry[]) {
+  function menuCell(name: string, entries: MenuEntry[], onOpen?: () => void) {
     return (
       // Using the menu must not also select or toggle the row.
       <TableCell className="w-10" onClick={(event) => event.stopPropagation()}>
-        <ActionMenu label={`More actions for ${name}`} entries={entries} />
+        <ActionMenu label={`More actions for ${name}`} entries={entries} onOpen={onOpen} />
       </TableCell>
     );
   }
+
+  // A single source shows its marks once, in the page heading.
+  const gitOf = (source: Source): GitInfo | undefined =>
+    sources.length === 1
+      ? undefined
+      : {
+          status: gitStatuses.sources[source.id],
+          busy: gitBusy.has(gitKey({ kind: "source", id: source.id })),
+        };
+
+  /** Present only for a service with a repository of its own. */
+  const ownGitOf = (service: Service): GitInfo | undefined =>
+    // A listed service has a repository of its own, also when its status could not be read.
+    service.id in gitStatuses.services
+      ? {
+          status: gitStatuses.services[service.id],
+          busy: gitBusy.has(gitKey({ kind: "service", id: service.id })),
+        }
+      : undefined;
 
   /** `standsForSource` is set on the row that is all there is of its source. */
   function serviceRow(
@@ -86,6 +129,12 @@ export function SourceTable({
   ) {
     const entries = serviceMenu(source, service);
     if (standsForSource) entries.push(...sourceMenu(source));
+    const git = standsForSource ? gitOf(source) : undefined;
+    const ownGit = ownGitOf(service);
+    function onMenuOpened() {
+      if (standsForSource) onMenuOpen(source);
+      if (ownGit) onServiceMenuOpen(source, service);
+    }
     return (
       <ServiceRow
         key={service.id}
@@ -93,6 +142,8 @@ export function SourceTable({
         // A row titled after its source still says which service it is, if the names differ.
         serviceName={title === service.name ? undefined : service.name}
         sourceBranch={standsForSource ? source.branch : null}
+        git={git}
+        ownGit={ownGit}
         indent={indents[level]}
         label={serviceLabel(source, service)}
         service={service}
@@ -100,7 +151,11 @@ export function SourceTable({
         selected={service.id === selectedId}
         onSelect={onSelect}
         onAction={onAction}
-        menuCell={menuCell(serviceLabel(source, service), entries)}
+        menuCell={menuCell(
+          serviceLabel(source, service),
+          entries,
+          standsForSource || ownGit ? onMenuOpened : undefined,
+        )}
       />
     );
   }
@@ -116,8 +171,9 @@ export function SourceTable({
           source={source}
           runtimes={runtimes}
           open={open}
+          git={gitOf(source)}
           onToggle={searching ? undefined : () => toggleSource(source.id)}
-          menuCell={menuCell(source.name, sourceMenu(source))}
+          menuCell={menuCell(source.name, sourceMenu(source), () => onMenuOpen(source))}
         />
         {open &&
           listedServices(source).map((service) => serviceRow(source, service, service.name, 2))}
@@ -231,13 +287,20 @@ interface SourceRowProps {
   source: Source;
   runtimes: Runtimes;
   open: boolean;
+  git: GitInfo | undefined;
   /** Missing while a search holds the source open. */
   onToggle: (() => void) | undefined;
   menuCell: ReactNode;
 }
 
+/** A source's Git status (missing without a repository) and whether an action runs. */
+interface GitInfo {
+  status: GitStatus | null | undefined;
+  busy: boolean;
+}
+
 /** Summary of a source with several services; actions are on its service rows. */
-function SourceRow({ source, runtimes, open, onToggle, menuCell }: SourceRowProps) {
+function SourceRow({ source, runtimes, open, git, onToggle, menuCell }: SourceRowProps) {
   const running = runningServices(source.services, runtimes).map((service) =>
     runtimeOf(runtimes, service),
   );
@@ -252,6 +315,7 @@ function SourceRow({ source, runtimes, open, onToggle, menuCell }: SourceRowProp
         <div className="flex items-center gap-2 pl-6 text-xs text-muted-foreground">
           {plural(source.services.length, "service")}
           <BranchName owner="Source" branch={source.branch} />
+          {git && <GitMarks status={git.status} busy={git.busy} />}
         </div>
       </TableCell>
       <TableCell className="text-muted-foreground">
@@ -278,6 +342,10 @@ interface ServiceRowProps {
   serviceName: string | undefined;
   /** Only for a row that stands for its source; the service's own branch comes with it. */
   sourceBranch: string | null;
+  /** Only for a row that stands for its source. */
+  git: GitInfo | undefined;
+  /** Only for a service with a repository of its own. */
+  ownGit: GitInfo | undefined;
   indent: string | undefined;
   label: string;
   service: Service;
@@ -292,6 +360,8 @@ function ServiceRow({
   title,
   serviceName,
   sourceBranch,
+  git,
+  ownGit,
   indent,
   label,
   service,
@@ -315,11 +385,15 @@ function ServiceRow({
         <Button variant="link" className="h-auto px-0" aria-pressed={selected}>
           {title}
         </Button>
-        {(serviceName || sourceBranch || service.branch) && (
+        {(serviceName || sourceBranch || service.branch || git?.busy || git?.status || ownGit) && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             {serviceName && <span className="font-mono">{serviceName}</span>}
             <BranchName owner="Source" branch={sourceBranch} />
+            {git && <GitMarks status={git.status} busy={git.busy} />}
             <BranchName owner="Service" branch={service.branch} />
+            {ownGit && (
+              <GitMarks status={ownGit.status} busy={ownGit.busy} unavailable={!ownGit.status} />
+            )}
           </div>
         )}
       </TableCell>

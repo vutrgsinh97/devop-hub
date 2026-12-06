@@ -109,4 +109,8 @@ pub struct ServiceRuntime {
     /// Cleared when the next build or run starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_build: Option<BuildResult>,
+    /// When the service process was last started by Run, Restart or Build + Restart, in
+    /// milliseconds since the Unix epoch. A build alone does not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<u64>,
 }

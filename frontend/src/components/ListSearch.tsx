@@ -6,10 +6,17 @@ import { Input } from "@/components/ui/input";
 interface ListSearchProps {
   value: string;
   onChange: (value: string) => void;
+  placeholder?: string;
+  label?: string;
 }
 
-/** Filters the source list as you type; Escape or the x button clears it. */
-export function ListSearch({ value, onChange }: ListSearchProps) {
+/** Filters a list as you type; Escape or the x button clears it. */
+export function ListSearch({
+  value,
+  onChange,
+  placeholder = "Search services",
+  label = "Search services, sources and branches",
+}: ListSearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   function clearOnEscape(event: KeyboardEvent) {
@@ -30,8 +37,8 @@ export function ListSearch({ value, onChange }: ListSearchProps) {
       <Input
         ref={inputRef}
         className="px-8"
-        placeholder="Search services"
-        aria-label="Search services, sources and branches"
+        placeholder={placeholder}
+        aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={clearOnEscape}

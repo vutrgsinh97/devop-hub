@@ -30,7 +30,7 @@ export function Notices({ notices, workspaces, onDismiss }: NoticesProps) {
       role="alert"
       className="flex shrink-0 items-start justify-between gap-3 rounded-lg border border-destructive/50 p-3 text-sm"
     >
-      <p className="min-w-0 break-words">
+      <p className="min-w-0 break-words whitespace-pre-line">
         {title(notice) && <span className="font-medium">{title(notice)}: </span>}
         {notice.message}
       </p>

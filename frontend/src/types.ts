@@ -16,6 +16,47 @@ export interface Source {
   services: Service[];
 }
 
+/** The Git state of a source's repository, as of the last fetch for ahead and behind. */
+export interface GitStatus {
+  branch: string;
+  detached: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** Changed and untracked files. */
+  changes: number;
+}
+
+/** A branch a source can check out; `remote` ones exist only on origin. */
+export interface GitBranch {
+  name: string;
+  remote: boolean;
+  current: boolean;
+}
+
+/**
+ * Git status by id. A source is null without a repository; a service is listed only when it
+ * has a repository of its own.
+ */
+export interface GitStatuses {
+  sources: Record<string, GitStatus | null>;
+  services: Record<string, GitStatus | null>;
+}
+
+/** What a Git action works on: a source's repository or a service's own one. */
+export interface GitTarget {
+  kind: "source" | "service";
+  id: string;
+  /** For messages. */
+  name: string;
+}
+
+export interface ServiceInfo {
+  version: string;
+  port: number;
+  dataDir: string;
+}
+
 export interface Service {
   id: string;
   name: string;
@@ -48,6 +89,8 @@ export interface ServiceRuntime {
   ramMb: number;
   /** Separate from the status: a failed build leaves the process as it was. */
   lastBuild?: BuildResult;
+  /** When the process was last started by Run or Restart (ms since epoch); absent if never. */
+  lastRunAt?: number;
 }
 
 export interface LogLine {

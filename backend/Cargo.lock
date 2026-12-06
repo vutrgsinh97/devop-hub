@@ -262,7 +262,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hub-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "dirs",
  "serde",
@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "hub-daemon"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -281,6 +281,7 @@ dependencies = [
  "futures-core",
  "hub-core",
  "hub-discovery",
+ "hub-git",
  "hub-supervisor",
  "nix",
  "reqwest",
@@ -295,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "hub-discovery"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hub-core",
  "serde_json",
@@ -303,8 +304,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-git"
+version = "0.0.2"
+dependencies = [
+ "nix",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "hub-supervisor"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hub-core",
  "nix",

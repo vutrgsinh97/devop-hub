@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
         home: dirs::home_dir().context("no home folder")?,
         ui_dir: config.ui_dir,
         supervisor: hub_supervisor::Config::default(),
+        git_timeouts: hub_git::Timeouts::default(),
     })?;
 
     let mut interrupt = signal(SignalKind::interrupt())?;

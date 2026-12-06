@@ -3,7 +3,8 @@
 A web app to manage project processes on this Mac: a Rust background service keeps and
 controls the processes, and a React web UI lets you look at them and press the buttons.
 v0.0.1 lets you create workspaces, add source folders and manage their processes (run, stop, restart, build,
-live logs, PID, port, CPU, RAM). Localhost only.
+live logs, PID, port, CPU, RAM). v0.0.2 adds basic Git per source: changes and
+ahead/behind, fetch, checkout of an existing branch, pull (fast-forward only). Localhost only.
 
 ## Layout
 
@@ -14,6 +15,7 @@ devops-hub/
       hub-core/        data model and registry
       hub-discovery/   suggests run/build commands for a folder
       hub-supervisor/  process groups, logs, metrics
+      hub-git/         Git status and fetch/checkout/pull (git CLI)
       hub-daemon/      background service (binary)
   frontend/       Vite + React + TypeScript (strict) web UI
   docs/notes.md   product notes (scope, decisions)

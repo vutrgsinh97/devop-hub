@@ -1,14 +1,16 @@
 import { PageHeading } from "@/components/PageHeading";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { APP_VERSION, DATA_FOLDER, SERVICE_PORT } from "@/appInfo";
+import { DATA_FOLDER, servicePort, versionLabel } from "@/appInfo";
+import type { ServiceInfo } from "@/types";
 
-const rows = [
-  { label: "Version", value: APP_VERSION },
-  { label: "Port", value: String(SERVICE_PORT) },
-  { label: "Data folder", value: DATA_FOLDER },
-];
+/** `info` is undefined until the service has answered once. */
+export function SettingsPage({ info }: { info: ServiceInfo | undefined }) {
+  const rows = [
+    { label: "Version", value: versionLabel(info) },
+    { label: "Port", value: servicePort(info) },
+    { label: "Data folder", value: info?.dataDir ?? DATA_FOLDER },
+  ];
 
-export function SettingsPage() {
   return (
     <>
       <PageHeading title="Settings" description="How the background service is set up." />

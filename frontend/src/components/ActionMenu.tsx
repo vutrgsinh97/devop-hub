@@ -17,7 +17,16 @@ export interface MenuEntry {
 }
 
 /** A "…" button with the edit and remove entries of one thing. */
-export function ActionMenu({ label, entries }: { label: string; entries: MenuEntry[] }) {
+export function ActionMenu({
+  label,
+  entries,
+  onOpen,
+}: {
+  label: string;
+  entries: MenuEntry[];
+  /** Called each time the menu opens, e.g. to load what its entries depend on. */
+  onOpen?: () => void;
+}) {
   const items = (removes: boolean) =>
     entries
       .filter((entry) => Boolean(entry.removes) === removes)
@@ -35,7 +44,7 @@ export function ActionMenu({ label, entries }: { label: string; entries: MenuEnt
 
   return (
     // Not modal: the entries open dialogs, which take over the focus themselves.
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} onOpenChange={(open) => open && onOpen?.()}>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon-sm" aria-label={label}>
           <MoreHorizontal />
