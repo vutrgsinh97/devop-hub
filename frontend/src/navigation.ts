@@ -1,6 +1,9 @@
+import type { TaskSourceName } from "@/types";
+
 // Pages are switched by local state; there is no router.
 export type Page =
   | { kind: "overview" }
+  | { kind: "tasks"; tab?: TaskSourceName }
   | { kind: "workspaces" }
   | { kind: "workspace"; workspaceId: string; focus?: Focus }
   | { kind: "logs" }

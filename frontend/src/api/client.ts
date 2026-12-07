@@ -6,6 +6,9 @@ import type {
   GitStatus,
   GitStatuses,
   GitTarget,
+  ListedTaskItem,
+  RedmineIssue,
+  RedmineIssueDetails,
   SavedService,
   Service,
   ServiceAction,
@@ -14,6 +17,8 @@ import type {
   ServiceRuntime,
   Source,
   SourceDraft,
+  TaskSource,
+  TaskSourceName,
   Workspace,
 } from "@/types";
 
@@ -246,4 +251,67 @@ export function checkoutBranch(
 
 export function stopWorkspace(workspaceId: string): Promise<StopResult> {
   return request("POST", `${workspacePath(workspaceId)}/stop`);
+}
+
+export function listTaskSources(): Promise<TaskSource[]> {
+  return request("GET", "/api/tasks/sources");
+}
+
+export function listTaskItems(source: TaskSourceName): Promise<ListedTaskItem[]> {
+  return request("GET", `/api/tasks/items?source=${source}`);
+}
+
+/** Hidden issues only with `includeHidden`. */
+export function listRedmineIssues(includeHidden: boolean): Promise<RedmineIssue[]> {
+  const query = includeHidden ? "?includeHidden=true" : "";
+  return request("GET", `/api/tasks/redmine/issues${query}`);
+}
+
+/** Also marks everything of the card seen. `url` is of the merge request or issue. */
+export function hideTaskCard(source: TaskSourceName, url: string): Promise<void> {
+  return request("POST", "/api/tasks/cards/hide", { source, url });
+}
+
+export function unhideTaskCard(source: TaskSourceName, url: string): Promise<void> {
+  return request("POST", "/api/tasks/cards/unhide", { source, url });
+}
+
+/** Read from Redmine every time. */
+export function getRedmineIssue(issueId: number): Promise<RedmineIssueDetails> {
+  return request("GET", `/api/tasks/redmine/issues/${issueId}`);
+}
+
+/** Marks the notes up to `noteId`, the newest one shown. */
+export function markRedmineNotesSeen(issueId: number, noteId: number): Promise<void> {
+  return request("POST", `/api/tasks/redmine/issues/${issueId}/notes/seen`, { noteId });
+}
+
+export function markTaskItemsSeen(ids: string[]): Promise<void> {
+  return request("POST", "/api/tasks/items/seen", { ids });
+}
+
+export function markAllTaskItemsSeen(source: TaskSourceName): Promise<void> {
+  return request("POST", "/api/tasks/items/seen-all", { source });
+}
+
+export type TaskSourceSettings = { enabled: boolean } & ({ host: string } | { url: string });
+
+export function saveTaskSource(
+  source: TaskSourceName,
+  settings: TaskSourceSettings,
+): Promise<TaskSource> {
+  return request("PUT", `/api/tasks/sources/${source}`, settings);
+}
+
+/** Kept in the macOS Keychain for the saved Redmine address. */
+export function saveRedmineToken(token: string): Promise<void> {
+  return request("PUT", "/api/tasks/sources/redmine/token", { token });
+}
+
+export function removeRedmineToken(): Promise<void> {
+  return request("DELETE", "/api/tasks/sources/redmine/token");
+}
+
+export function refetchTaskSource(source: TaskSourceName): Promise<{ newItems: number }> {
+  return request("POST", `/api/tasks/sources/${source}/refetch`);
 }

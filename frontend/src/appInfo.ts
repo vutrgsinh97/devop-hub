@@ -1,7 +1,7 @@
 import type { ServiceInfo } from "@/types";
 
 export const APP_NAME = "devops-hub";
-const FALLBACK_VERSION = "v0.0.2";
+const FALLBACK_VERSION = "v0.0.3";
 // Shown only until the service has told its own folder.
 export const DATA_FOLDER = "~/Library/Application Support/devops-hub/";
 export const START_COMMAND = "cargo run -p hub-daemon";

@@ -51,6 +51,105 @@ export interface GitTarget {
   name: string;
 }
 
+export type TaskSourceName = "gitlab" | "redmine";
+
+/** A source of the Tasks menu: its settings and the state of its news. */
+export interface TaskSource {
+  source: TaskSourceName;
+  enabled: boolean;
+  /** GitLab only. */
+  host?: string;
+  /** Redmine only, like `tokenSet`. The token itself is never sent back. */
+  url?: string;
+  tokenSet?: boolean;
+  /** Milliseconds since the epoch; absent before the first successful refetch. */
+  lastRefetchAt?: number;
+  lastError?: string;
+  unseen: number;
+}
+
+export interface TaskItem {
+  id: string;
+  source: TaskSourceName;
+  kind: "review" | "status" | "comment" | "issue";
+  /** Of the merge request or issue. */
+  title: string;
+  reason: string;
+  url: string;
+  project: string;
+  actor?: string;
+  occurredAt: number;
+  seenAt?: number;
+}
+
+/** A saved item as listed. */
+export interface ListedTaskItem extends TaskItem {
+  /** Whether its card is hidden. */
+  hidden: boolean;
+}
+
+export interface RedmineParent {
+  id: number;
+  /** Empty when Redmine did not show the parent. */
+  subject: string;
+  tracker?: string;
+}
+
+/** A Redmine issue with its items. Without a refetch since it was saved, only the basics. */
+export interface RedmineIssue {
+  id: number;
+  url: string;
+  subject: string;
+  project: string;
+  tracker?: string;
+  status?: string;
+  priority?: string;
+  assignee?: string;
+  parent?: RedmineParent;
+  /** Only the beginning, as written. */
+  description?: string;
+  /** `YYYY-MM-DD`. */
+  dueDate?: string;
+  updatedOn: number;
+  newNotes: number;
+  /** Who wrote the new notes, each once. */
+  newNoteAuthors: string[];
+  hidden: boolean;
+  items: TaskItem[];
+}
+
+/** One issue in full, read from Redmine when asked for. Dates are `YYYY-MM-DD`. */
+export interface RedmineIssueDetails {
+  id: number;
+  subject: string;
+  project: string;
+  author: string;
+  createdOn: number;
+  updatedOn: number;
+  tracker?: string;
+  status?: string;
+  priority?: string;
+  assignee?: string;
+  category?: string;
+  targetVersion?: string;
+  parent?: RedmineParent;
+  startDate?: string;
+  dueDate?: string;
+  doneRatio?: number;
+  estimatedHours?: number;
+  /** All of it, as written. */
+  description?: string;
+  notes: RedmineNote[];
+}
+
+export interface RedmineNote {
+  id: number;
+  author: string;
+  createdOn: number;
+  text: string;
+  isNew: boolean;
+}
+
 export interface ServiceInfo {
   version: string;
   port: number;

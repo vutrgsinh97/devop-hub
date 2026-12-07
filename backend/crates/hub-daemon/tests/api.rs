@@ -5,9 +5,11 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hub_daemon::{App, Options, serve};
+use hub_daemon::{App, Options, TaskOptions, serve};
+use hub_tasks::{Glab, SecretStore};
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use reqwest::header::{ACCESS_CONTROL_ALLOW_ORIGIN, HOST, ORIGIN};
@@ -20,6 +22,23 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 const PATIENCE: Duration = Duration::from_secs(15);
+
+/// These tests never use the Tasks menu; this keeps them away from the Keychain anyway.
+struct NoSecrets;
+
+impl SecretStore for NoSecrets {
+    fn get(&self, _: &str) -> hub_tasks::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn set(&self, _: &str, _: &str) -> hub_tasks::Result<()> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> hub_tasks::Result<()> {
+        Ok(())
+    }
+}
 
 /// A temporary home, data and UI folder. Dropping it kills what was started in it.
 struct Sandbox {
@@ -84,6 +103,11 @@ impl Sandbox {
     async fn start_with(&self, git_timeouts: hub_git::Timeouts) -> Daemon {
         let app = App::open(Options {
             git_timeouts,
+            tasks: TaskOptions {
+                glab: Glab::new("/nonexistent/glab", Duration::from_secs(1)),
+                secrets: Arc::new(NoSecrets),
+                redmine_timeout: Duration::from_secs(1),
+            },
             data_dir: self.root().join("data"),
             home: self.home(),
             ui_dir: self.root().join("ui"),

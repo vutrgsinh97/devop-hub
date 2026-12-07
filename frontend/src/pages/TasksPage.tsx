@@ -1,0 +1,448 @@
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Eye, EyeOff, Inbox, Loader, MessageSquare, RefreshCw, ServerOff } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { FormError } from "@/components/FormError";
+import { PageHeading } from "@/components/PageHeading";
+import { RedmineDrawer } from "@/components/RedmineDrawer";
+import { TaskItemRow } from "@/components/TaskItemRow";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useRequest } from "@/hooks/useRequest";
+import { useRedmineIssues, useTaskItems, type Tasks } from "@/hooks/useTasks";
+import { parentLabel } from "@/parentLabel";
+import { deadline, formatDate, timeAgo } from "@/taskTime";
+import type { ListedTaskItem, RedmineIssue, TaskSource, TaskSourceName } from "@/types";
+
+const sourceLabels: Record<TaskSourceName, string> = { gitlab: "GitLab", redmine: "Redmine" };
+
+/** Items of the same merge request or issue, which is their address without the anchor. */
+function groupItems(items: ListedTaskItem[]): [string, ListedTaskItem[]][] {
+  const groups = new Map<string, ListedTaskItem[]>();
+  for (const item of items) {
+    const [page = item.url] = item.url.split("#");
+    const group = groups.get(page);
+    if (group) group.push(item);
+    else groups.set(page, [item]);
+  }
+  return [...groups];
+}
+
+function hasAddress(source: TaskSource): boolean {
+  return Boolean(source.source === "gitlab" ? source.host : source.url);
+}
+
+function isConfigured(source: TaskSource): boolean {
+  if (!source.enabled || !hasAddress(source)) return false;
+  return source.source === "gitlab" || Boolean(source.tokenSet);
+}
+
+interface TasksPageProps {
+  tasks: Tasks;
+  tab: TaskSourceName | undefined;
+  onTabChange: (tab: TaskSourceName) => void;
+}
+
+export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
+  const { sources, loadError, reload } = tasks;
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return (
+    <>
+      <PageHeading title="Tasks" description="News from GitLab and Redmine." />
+      {!sources ? (
+        <EmptyState
+          icon={loadError ? ServerOff : Loader}
+          title={loadError ? "Cannot load the tasks" : "Loading"}
+          description={loadError ?? "Connecting to the background service…"}
+        />
+      ) : (
+        <Tabs
+          value={tab ?? sources[0]?.source}
+          onValueChange={(value) => onTabChange(value as TaskSourceName)}
+        >
+          <TabsList aria-label="Sources">
+            {sources.map(({ source, unseen }) => (
+              <TabsTrigger key={source} value={source}>
+                {sourceLabels[source]}
+                {unseen > 0 && (
+                  <Badge variant="secondary">
+                    {unseen}
+                    <span className="sr-only"> unseen</span>
+                  </Badge>
+                )}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {sources.map((source) => (
+            <TabsContent key={source.source} value={source.source}>
+              <SourceTab source={source} tasks={tasks} />
+            </TabsContent>
+          ))}
+        </Tabs>
+      )}
+    </>
+  );
+}
+
+function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
+  const [editing, setEditing] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const switchId = useId();
+  const configured = isConfigured(source);
+  const name = source.source;
+  const refetching = tasks.refetching.has(name);
+
+  // The card stays the first child, so that its own error survives the list appearing.
+  return (
+    <>
+      {(!configured || editing) && (
+        <SetupCard
+          source={source}
+          tasks={tasks}
+          onSaved={() => setEditing(false)}
+          onCancel={configured ? () => setEditing(false) : undefined}
+        />
+      )}
+      {/* Saved items stay reachable while the token is missing. */}
+      {hasAddress(source) && !(configured && editing) && (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => void tasks.refetch(name)} disabled={refetching}>
+              <RefreshCw className={refetching ? "animate-spin" : undefined} />
+              {refetching ? "Refetching…" : "Refetch"}
+            </Button>
+            <span className="text-sm text-muted-foreground">
+              {source.lastRefetchAt
+                ? `Last refetch ${timeAgo(source.lastRefetchAt)}`
+                : "Not refetched yet"}
+            </span>
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Switch id={switchId} checked={showHidden} onCheckedChange={setShowHidden} />
+                <Label htmlFor={switchId}>Show hidden</Label>
+              </div>
+              <Button
+                variant="outline"
+                disabled={source.unseen === 0}
+                onClick={() => void tasks.markAllSeen(name)}
+              >
+                Mark all seen
+              </Button>
+              {configured && (
+                <Button variant="ghost" onClick={() => setEditing(true)}>
+                  Edit connection
+                </Button>
+              )}
+            </div>
+          </div>
+          <ErrorBanner message={tasks.errors[name] ?? source.lastError} />
+          {name === "redmine" ? (
+            <IssueList server={source.url} includeHidden={showHidden} tasks={tasks} />
+          ) : (
+            <ItemList source={name} includeHidden={showHidden} tasks={tasks} />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+interface ItemListProps {
+  source: TaskSourceName;
+  includeHidden: boolean;
+  tasks: Tasks;
+}
+
+/** Hides a card, or brings a hidden one back. */
+function HideButton({ hidden, onClick }: { hidden: boolean; onClick: () => void }) {
+  const Icon = hidden ? Eye : EyeOff;
+  return (
+    <Button variant="ghost" size="sm" onClick={onClick}>
+      <Icon />
+      {hidden ? "Unhide" : "Hide"}
+    </Button>
+  );
+}
+
+function NothingNew() {
+  return (
+    <EmptyState
+      icon={Inbox}
+      title="Nothing new"
+      description="Press Refetch to look for news since the last time."
+    />
+  );
+}
+
+function ItemList({ source, includeHidden, tasks }: ItemListProps) {
+  const { data: items, error } = useTaskItems(source, tasks.revision);
+
+  if (error) return <ErrorBanner message={error} />;
+  if (!items) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  const listed = includeHidden ? items : items.filter((item) => !item.hidden);
+  if (listed.length === 0) return <NothingNew />;
+
+  return groupItems(listed).map(([page, group]) => {
+    // The newest item has the current title.
+    const [latest] = group;
+    return (
+      <Card key={page} size="sm" className="shrink-0">
+        <CardHeader>
+          <CardTitle className="[overflow-wrap:anywhere]">{latest?.title}</CardTitle>
+          <CardDescription>{latest?.project}</CardDescription>
+          <CardAction>
+            <HideButton
+              hidden={Boolean(latest?.hidden)}
+              onClick={() => void tasks.setCardHidden(source, page, !latest?.hidden)}
+            />
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <ul className="divide-y">
+            {group.map((item) => (
+              <TaskItemRow
+                key={item.id}
+                item={item}
+                onSeen={() => void tasks.markSeen(source, [item.id])}
+              />
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+    );
+  });
+}
+
+interface IssueListProps {
+  /** The saved Redmine address. */
+  server: string | undefined;
+  includeHidden: boolean;
+  tasks: Tasks;
+}
+
+function IssueList({ server, includeHidden, tasks }: IssueListProps) {
+  const { data: issues, error } = useRedmineIssues(includeHidden, tasks.revision);
+  /** The address of the issue in the drawer. */
+  const [openUrl, setOpenUrl] = useState<string>();
+  // The drawer stays while the list loads again for another filter.
+  const lastIssues = useRef(issues);
+  if (issues) lastIssues.current = issues;
+  // Once its card left the loaded list the issue is closed, so that it cannot come back alone.
+  if (openUrl && issues && !issues.some((issue) => issue.url === openUrl)) setOpenUrl(undefined);
+
+  function list() {
+    if (error) return <ErrorBanner message={error} />;
+    if (!issues) return <p className="text-sm text-muted-foreground">Loading…</p>;
+    if (issues.length === 0) return <NothingNew />;
+    return issues.map((issue) => (
+      <IssueCard
+        key={issue.url}
+        issue={issue}
+        tasks={tasks}
+        onOpen={() => setOpenUrl(issue.url)}
+      />
+    ));
+  }
+
+  return (
+    <>
+      {list()}
+      <RedmineDrawer
+        // A card that left the list, by hiding it, closes its drawer.
+        issue={lastIssues.current?.find((issue) => issue.url === openUrl)}
+        server={server}
+        tasks={tasks}
+        onClose={() => setOpenUrl(undefined)}
+      />
+    </>
+  );
+}
+
+/** Up to two names, then how many more. */
+function authorNames(authors: string[]): string {
+  const rest = authors.length > 2 ? ` +${authors.length - 2}` : "";
+  return `${authors.slice(0, 2).join(", ")}${rest}`;
+}
+
+interface IssueCardProps {
+  issue: RedmineIssue;
+  tasks: Tasks;
+  onOpen: () => void;
+}
+
+function IssueCard({ issue, tasks, onOpen }: IssueCardProps) {
+  const { parent, status, dueDate, newNotes, newNoteAuthors } = issue;
+  const unread = newNotes > 0 || issue.items.some((item) => !item.seenAt);
+  const due = dueDate ? deadline(dueDate) : undefined;
+
+  return (
+    <Card size="sm" className="relative shrink-0 hover:bg-muted/50">
+      <CardHeader className="[overflow-wrap:anywhere]">
+        <div className="flex min-w-0 flex-col gap-1">
+          {parent && (
+            <div className="text-muted-foreground">
+              {parentLabel(parent)}
+            </div>
+          )}
+          <CardTitle className={unread ? "font-bold" : "font-normal"}>
+            {/* Its overlay makes the whole card open the drawer. */}
+            <button
+              type="button"
+              data-issue-url={issue.url}
+              className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+              onClick={onOpen}
+            >
+              #{issue.id} {issue.subject}
+            </button>
+          </CardTitle>
+          {(status || due) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+              {status && <Badge variant="secondary">{status}</Badge>}
+              {status && due && <span aria-hidden>·</span>}
+              {dueDate && due && (
+                <span className={due.past ? "text-destructive" : undefined}>
+                  Due {formatDate(dueDate).slice(0, 5)} ({due.distance})
+                </span>
+              )}
+            </div>
+          )}
+          {newNotes > 0 && (
+            <div className="flex items-center gap-1.5">
+              <MessageSquare aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <span>
+                {newNotes} note mới
+                {newNoteAuthors.length > 0 && ` · ${authorNames(newNoteAuthors)}`}
+              </span>
+            </div>
+          )}
+        </div>
+        <CardAction className="relative">
+          <HideButton
+            hidden={issue.hidden}
+            onClick={() => void tasks.setCardHidden("redmine", issue.url, !issue.hidden)}
+          />
+        </CardAction>
+      </CardHeader>
+    </Card>
+  );
+}
+
+interface SetupCardProps {
+  source: TaskSource;
+  tasks: Tasks;
+  onSaved: () => void;
+  /** Missing when there is nothing to go back to. */
+  onCancel: (() => void) | undefined;
+}
+
+function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
+  const redmine = source.source === "redmine";
+  const [address, setAddress] = useState((redmine ? source.url : source.host) ?? "");
+  const [token, setToken] = useState("");
+  const { busy, error, run } = useRequest();
+  const addressId = useId();
+  const tokenId = useId();
+  // A token belongs to one URL (compared as the service saves it): another one needs its own.
+  const tokenKept = source.tokenSet && address.trim().replace(/\/+$/, "") === source.url;
+  const tokenMissing = redmine && !tokenKept && !token.trim();
+  const unencrypted = redmine && address.trim().startsWith("http://");
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const value = address.trim();
+    const settings = redmine ? { enabled: true, url: value } : { enabled: true, host: value };
+    void run(
+      () => tasks.saveSource(source.source, settings, token.trim() || undefined),
+      () => {
+        setToken("");
+        onSaved();
+      },
+    );
+  }
+
+  return (
+    <Card className="max-w-2xl shrink-0">
+      <CardHeader>
+        <CardTitle>Connect {sourceLabels[source.source]}</CardTitle>
+        <CardDescription>
+          {redmine
+            ? "devops-hub only reads. The API token is kept in the macOS Keychain."
+            : "devops-hub uses the login of the glab command on this Mac, and only reads."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor={addressId}>{redmine ? "URL" : "Host"}</Label>
+            <Input
+              id={addressId}
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              placeholder={redmine ? "https://redmine.example.com" : "gitlab.oneros.io"}
+              spellCheck={false}
+            />
+            {unencrypted && (
+              <p className="text-xs text-destructive">
+                With http:// the API token is sent unencrypted. Use https:// if the server has it.
+              </p>
+            )}
+          </div>
+          {redmine && (
+            <div className="grid gap-1.5">
+              <Label htmlFor={tokenId}>API token</Label>
+              {source.tokenSet && (
+                <p className="flex flex-wrap items-center gap-2 text-sm">
+                  Token saved in Keychain
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void run(tasks.removeToken, () => {})}
+                  >
+                    Remove
+                  </Button>
+                </p>
+              )}
+              <Input
+                id={tokenId}
+                type="password"
+                autoComplete="new-password"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                placeholder={tokenKept ? "Leave empty to keep the saved token" : undefined}
+                required={!tokenKept}
+              />
+              <p className="text-xs text-muted-foreground">Find it on /my/account.</p>
+            </div>
+          )}
+          <FormError message={error} />
+          <div className="flex gap-2">
+            <Button type="submit" disabled={busy || !address.trim() || tokenMissing}>
+              {source.enabled ? "Save" : "Enable"}
+            </Button>
+            {onCancel && (
+              <Button type="button" variant="ghost" onClick={onCancel}>
+                Cancel
+              </Button>
+            )}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}

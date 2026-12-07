@@ -17,6 +17,7 @@ import type { Workspace } from "@/types";
 
 const pageTitles: Record<Exclude<Page["kind"], "workspace">, string> = {
   overview: "Overview",
+  tasks: "Tasks",
   workspaces: "Workspaces",
   logs: "Logs",
   settings: "Settings",

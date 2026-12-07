@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
 import { GitMarks } from "@/components/GitMarks";
@@ -13,6 +13,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { usePageDrawer } from "@/hooks/usePageDrawer";
 import { formatCpu, formatRam } from "@/metrics";
 import { isActive } from "@/serviceActions";
 import { serviceLabel } from "@/sources";
@@ -63,10 +64,6 @@ function buildText(build: BuildResult | undefined): string {
   return `${buildOutcome(build)} · ${finished}`;
 }
 
-function isTextField(target: EventTarget | null): boolean {
-  return target instanceof Element && target.matches("input, textarea, [contenteditable]");
-}
-
 function Info({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return (
     <div className={wide ? "col-span-full min-w-0" : "min-w-0"}>
@@ -82,50 +79,17 @@ export function ServiceDrawer({ item, log, onWatchLog, onAction, onClose }: Serv
   const lastItem = useRef(item);
   if (item) lastItem.current = item;
   const shown = item ?? lastItem.current;
-  const contentRef = useRef<HTMLDivElement>(null);
-
-  // The default would focus Run or Stop, which the next Enter or Space would then press.
-  function focusDrawer(event: Event) {
-    event.preventDefault();
-    contentRef.current?.focus();
-  }
-
-  // There is no trigger element for Radix to return to. A row hidden by a search or a closed
-  // group has no button, and the focus is then left to the browser.
-  function focusRow(event: Event) {
-    event.preventDefault();
+  // A row hidden by a search or a closed group has no button, and the focus is then left to
+  // the browser.
+  const drawer = usePageDrawer(() => {
     if (!shown) return;
     const selector = `[data-service-name="${CSS.escape(shown.service.id)}"]`;
     document.querySelector<HTMLElement>(selector)?.focus();
-  }
-
-  // Radix wraps Tab inside the content; stopping the event first lets the browser move on.
-  // Events from portalled menus arrive here too and keep their own handling.
-  function letTabLeave(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Tab") return;
-    if (event.currentTarget.contains(event.target as Node)) event.stopPropagation();
-  }
-
-  // Esc in a text field of the page belongs to that field.
-  function keepOpenForPageFields(event: globalThis.KeyboardEvent) {
-    const target = event.target as Node;
-    if (isTextField(target) && !contentRef.current?.contains(target)) event.preventDefault();
-  }
+  });
 
   return (
     <Sheet modal={false} open={Boolean(item)} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent
-        ref={contentRef}
-        // The app layout makes room for the drawer by this attribute; the width is repeated there.
-        data-service-drawer
-        className="gap-0 data-[side=right]:sm:w-1/2 data-[side=right]:sm:max-w-3xl"
-        // Only X and Esc close it; clicks on the page act on the page.
-        onInteractOutside={(event) => event.preventDefault()}
-        onOpenAutoFocus={focusDrawer}
-        onCloseAutoFocus={focusRow}
-        onEscapeKeyDown={keepOpenForPageFields}
-        onKeyDownCapture={letTabLeave}
-      >
+      <SheetContent {...drawer}>
         {shown && (
           <DrawerBody item={shown} log={log} onWatchLog={onWatchLog} onAction={onAction} />
         )}

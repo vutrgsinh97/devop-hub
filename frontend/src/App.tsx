@@ -10,10 +10,12 @@ import { NewWorkspaceDialog } from "@/components/NewWorkspaceDialog";
 import { Notices } from "@/components/Notices";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useHub } from "@/hooks/useHub";
+import { useTasks } from "@/hooks/useTasks";
 import type { ManageRequest, Page } from "@/navigation";
 import { LogsPage } from "@/pages/LogsPage";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { TasksPage } from "@/pages/TasksPage";
 import { WorkspacePage } from "@/pages/WorkspacePage";
 import { WorkspacesPage } from "@/pages/WorkspacesPage";
 import type { Source } from "@/types";
@@ -21,6 +23,7 @@ import type { Source } from "@/types";
 export default function App() {
   const hub = useHub();
   const { runtimes, connection, runAction } = hub;
+  const tasks = useTasks(connection === "online");
   const workspaces = hub.workspaces ?? [];
   const loaded = hub.workspaces !== undefined;
   // The visit number remounts the workspace page, so a new navigation applies its focus.
@@ -53,6 +56,11 @@ export default function App() {
 
   function renderPage() {
     if (page.kind === "settings") return <SettingsPage info={hub.info} />;
+    if (page.kind === "tasks") {
+      return (
+        <TasksPage tasks={tasks} tab={page.tab} onTabChange={(tab) => navigate({ ...page, tab })} />
+      );
+    }
     if (!loaded) {
       return connection === "offline" ? (
         <EmptyState icon={ServerOff} title="Cannot reach devops-hub" description={OFFLINE_MESSAGE} />
@@ -128,6 +136,7 @@ export default function App() {
         info={hub.info}
         workspaces={workspaces}
         runtimes={runtimes}
+        unseenTasks={tasks.unseen}
         onNavigate={navigate}
         onNewWorkspace={openNewWorkspace}
       />

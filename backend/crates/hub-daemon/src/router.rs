@@ -6,7 +6,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::ApiError;
 use crate::info::Info;
-use crate::{App, events, folders, git, host, info, services, workspaces};
+use crate::{App, events, folders, git, host, info, services, tasks, workspaces};
 
 /// `port` is the one the router is served on.
 pub(crate) fn build(app: App, port: u16) -> Router {
@@ -59,6 +59,24 @@ pub(crate) fn build(app: App, port: u16) -> Router {
         .route("/scan", post(folders::scan))
         .route("/find-repos", post(folders::find_repos))
         .route("/fs/dirs", get(folders::dirs))
+        .route("/tasks/items", get(tasks::items))
+        .route("/tasks/items/seen", post(tasks::seen))
+        .route("/tasks/items/seen-all", post(tasks::seen_all))
+        .route("/tasks/cards/hide", post(tasks::hide_card))
+        .route("/tasks/cards/unhide", post(tasks::unhide_card))
+        .route("/tasks/redmine/issues", get(tasks::issues))
+        .route("/tasks/redmine/issues/{id}", get(tasks::issue))
+        .route(
+            "/tasks/redmine/issues/{id}/notes/seen",
+            post(tasks::notes_seen),
+        )
+        .route("/tasks/sources", get(tasks::sources))
+        .route("/tasks/sources/{source}", put(tasks::configure))
+        .route(
+            "/tasks/sources/{source}/token",
+            put(tasks::set_token).delete(tasks::remove_token),
+        )
+        .route("/tasks/sources/{source}/refetch", post(tasks::refetch))
         // An unknown API path must not be answered with the web UI.
         .fallback(unknown_path)
         .method_not_allowed_fallback(|| async { ApiError::method_not_allowed() });

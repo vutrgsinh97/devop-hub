@@ -10,6 +10,7 @@ mod info;
 mod router;
 mod services;
 mod state;
+mod tasks;
 mod views;
 mod workspaces;
 
@@ -20,7 +21,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
-pub use state::{App, Options};
+pub use state::{App, Options, TaskOptions};
 
 /// How long open connections get to finish after a shutdown was asked for.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);

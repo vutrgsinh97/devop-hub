@@ -5,11 +5,12 @@ members = [
     "crates/hub-discovery",
     "crates/hub-git",
     "crates/hub-supervisor",
+    "crates/hub-tasks",
     "crates/hub-daemon",
 ]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 
 [workspace.dependencies]
@@ -17,10 +18,12 @@ hub-core = { path = "crates/hub-core" }
 hub-discovery = { path = "crates/hub-discovery" }
 hub-git = { path = "crates/hub-git" }
 hub-supervisor = { path = "crates/hub-supervisor" }
+hub-tasks = { path = "crates/hub-tasks" }
 anyhow = "1"
 axum = "0.8"
 dirs = "6"
 futures-core = "0.3"
+keyring = "4"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing-subscriber = "0.3"
@@ -32,3 +35,4 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }

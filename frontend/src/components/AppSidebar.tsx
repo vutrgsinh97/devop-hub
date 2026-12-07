@@ -4,6 +4,7 @@ import {
   Container,
   FolderKanban,
   LayoutDashboard,
+  ListTodo,
   Plus,
   Rocket,
   ScrollText,
@@ -20,6 +21,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
@@ -32,7 +34,7 @@ import type { Navigate, Page } from "@/navigation";
 import type { ServiceInfo, Workspace } from "@/types";
 
 const comingLater: { label: string; when: string; icon: LucideIcon }[] = [
-  { label: "Agents", when: "Planned for v0.0.3", icon: Bot },
+  { label: "Agents", when: "Later version", icon: Bot },
   { label: "Docker", when: "Later version", icon: Container },
   { label: "Deploy", when: "Later version", icon: Rocket },
   { label: "Monitoring", when: "Later version", icon: Activity },
@@ -56,6 +58,8 @@ interface AppSidebarProps {
   info: ServiceInfo | undefined;
   workspaces: Workspace[];
   runtimes: Runtimes;
+  /** Task items not marked seen yet. */
+  unseenTasks: number;
   onNavigate: Navigate;
   onNewWorkspace: () => void;
 }
@@ -66,6 +70,7 @@ export function AppSidebar({
   info,
   workspaces,
   runtimes,
+  unseenTasks,
   onNavigate,
   onNewWorkspace,
 }: AppSidebarProps) {
@@ -98,6 +103,13 @@ export function AppSidebar({
                 icon={LayoutDashboard}
                 active={page.kind === "overview"}
                 onClick={() => onNavigate({ kind: "overview" })}
+              />
+              <NavItem
+                label="Tasks"
+                icon={ListTodo}
+                active={page.kind === "tasks"}
+                badge={unseenTasks}
+                onClick={() => onNavigate({ kind: "tasks" })}
               />
               <NavItem
                 label="Logs"
@@ -178,16 +190,24 @@ interface NavItemProps {
   label: string;
   icon: LucideIcon;
   active: boolean;
+  /** A count shown at the end of the item; hidden when zero. */
+  badge?: number;
   onClick: () => void;
 }
 
-function NavItem({ label, icon: Icon, active, onClick }: NavItemProps) {
+function NavItem({ label, icon: Icon, active, badge = 0, onClick }: NavItemProps) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} tooltip={label} onClick={onClick}>
         <Icon />
         <span>{label}</span>
       </SidebarMenuButton>
+      {badge > 0 && (
+        <SidebarMenuBadge>
+          {badge}
+          <span className="sr-only"> unseen</span>
+        </SidebarMenuBadge>
+      )}
     </SidebarMenuItem>
   );
 }

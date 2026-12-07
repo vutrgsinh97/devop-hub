@@ -132,6 +132,23 @@ impl From<hub_git::Error> for ApiError {
     }
 }
 
+impl From<hub_tasks::Error> for ApiError {
+    fn from(error: hub_tasks::Error) -> Self {
+        use hub_tasks::Error;
+        let message = error.to_string();
+        match error {
+            Error::InvalidHost | Error::InvalidUrl | Error::InvalidToken | Error::MissingUrl => {
+                Self::bad_request(message)
+            }
+            Error::NotEnabled(_) | Error::NoToken | Error::Fetch(_) => Self::refused(message),
+            Error::Io { .. }
+            | Error::Json { .. }
+            | Error::UnsupportedVersion { .. }
+            | Error::Secret(_) => Self::internal(message),
+        }
+    }
+}
+
 pub(crate) struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>

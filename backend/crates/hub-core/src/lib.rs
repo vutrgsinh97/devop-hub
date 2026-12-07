@@ -1,6 +1,7 @@
 //! Data model and registry: workspaces, sources, services, status.
 
 mod error;
+pub mod fsutil;
 mod model;
 mod registry;
 mod validate;

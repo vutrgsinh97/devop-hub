@@ -3,7 +3,7 @@ mod config;
 use std::net::Ipv4Addr;
 
 use anyhow::Context;
-use hub_daemon::{App, Options, serve};
+use hub_daemon::{App, Options, TaskOptions, serve};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
         ui_dir: config.ui_dir,
         supervisor: hub_supervisor::Config::default(),
         git_timeouts: hub_git::Timeouts::default(),
+        tasks: TaskOptions::default(),
     })?;
 
     let mut interrupt = signal(SignalKind::interrupt())?;

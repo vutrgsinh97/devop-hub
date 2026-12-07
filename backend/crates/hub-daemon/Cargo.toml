@@ -12,6 +12,7 @@ hub-core.workspace = true
 hub-discovery.workspace = true
 hub-git.workspace = true
 hub-supervisor.workspace = true
+hub-tasks.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }

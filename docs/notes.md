@@ -1,7 +1,7 @@
 # devops-hub: notes and plan (DRAFT)
 
 - Created: 2026-12-04, from a planning session in dev-workbench-web.
-- Status: v0.0.1 done (2026-12-06). v0.0.2 (basic Git) in progress (2026-12-06).
+- Status: v0.0.1 done (2026-12-06). v0.0.2 (basic Git) done (2026-12-07, commit 2a4cf3e + UI follow-ups). Agent access moved to backlog (user, 2026-12-07). v0.0.3 = Tasks (GitLab + Redmine): built and reviewed 2026-12-07, live-checked on the user's daemon (Redmine card rework in progress), not committed.
 - Old task notes (history, reuse scan): ~/Documents/agent-home/reports/dev-workbench-web/active/2026-11-25-app-scope/
 
 ## Purpose (user's answers, 2026-12-04)
@@ -49,11 +49,35 @@
   so a remote that needs an interactive password or a custom askpass fails fast; BatchMode is
   appended to the user's ssh command, so an unusual ssh command (shell operators, GIT_SSH only) may fail.
 
-### v0.0.3 — agent access
+### v0.0.3 — Tasks: GitLab and Redmine (user, 2026-12-07)
+- A "Tasks" menu with one tab per source. Refetch lists what is new. The first refetch looks back 7 days.
+- Seen only marks read (row not bold, count drops); seen rows stay listed and are deleted 30 days later.
+  Hide is a separate button per card (MR or issue): it marks the card seen and hides it; the card comes
+  back when a new row (or, for Redmine, a new note) arrives. "Show hidden" lists hidden cards with Unhide.
+- GitLab through the logged-in glab CLI: review requests, new comments on my MRs (not my own, not system
+  notes), MR changes of state, draft or merge status.
+- Redmine through an API token kept in the macOS Keychain: issues I am assigned to, wrote or watch:
+  new issues (not ones I created), status changes (not my own changes), and an older issue newly
+  assigned to me ("Assigned to you"). Comments are not listed as rows: a card shows "N note mới" and
+  who wrote them (notes by others since last read); the notes text is fetched only when the user opens
+  the issue (user, 2026-12-07).
+- Redmine list: one short card per issue (parent, #id + subject, status, deadline, new notes). Clicking
+  opens a right drawer: Info tab (fields as on the Redmine issue page: Added by/Updated, status,
+  priority, assignee, category, target version, start/due date, % done, estimated time, description,
+  activity rows) and Notes tab (user, 2026-12-07). Description and notes are rendered as Markdown
+  (no raw HTML); images are shown as links, not loaded; only full web addresses open in a new tab
+  (user, 2026-12-07).
+- Cards already listed get their issue info by a batched read (backfill); older notes count as read.
+- Known limits: devops-hub only reads (nothing is written to GitLab or Redmine); pipelines and approvals
+  are not tracked; Redmine @mentions are not covered; no timer and no notifications outside the page.
+
+### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
   No Git writes by agents.
+- BACKLOG (user, 2026-12-07). Research on a chat box using the local Claude login: reports/devops-hub/active/2026-12-07-v003-agent-chat/.
 
 ### Later (user picks the order)
+- Todo tab in Tasks: items the user adds by hand (user, 2026-12-07: after GitLab and Redmine).
 - Docker, deploy, tracking/monitoring, terminal in app, own managing agent, more Git (commit, push, stash).
 - Autostart at Mac login (launchd): only when the user says it is needed; not planned now.
 - Last of all: phone (responsive UI, private network e.g. Tailscale; ask the user then).
@@ -64,8 +88,10 @@
 - Supervisor: process group per service, SIGTERM then SIGKILL on the whole tree, sysinfo metrics,
   state file so a restarted service can find running processes again.
 - Rust workspace in backend/: hub-core (model, registry), hub-discovery, hub-supervisor,
-  hub-daemon (axum + tokio, 127.0.0.1 only, REST + SSE); hub-git (git CLI) in v0.0.2.
-- frontend/ (React + Vite + Tailwind + shadcn/ui in src/components/ui; to move to its own source later); sdk/ts and mcp/ in v0.0.3.
+  hub-daemon (axum + tokio, 127.0.0.1 only, REST + SSE); hub-git (git CLI) in v0.0.2; hub-tasks
+  (GitLab via glab, Redmine REST, GET only) in v0.0.3.
+- frontend/ (React + Vite + Tailwind + shadcn/ui in src/components/ui; to move to its own source later).
+  sdk/ts and mcp/ belong to Agent access (backlog).
 
 ## Steps for v0.0.1 (after "Lock it in")
 1. Repo skeleton, README, AGENTS.md. git init only after a separate approval.
@@ -82,5 +108,5 @@
 
 ## Open
 - Resolved: basic Git actions in v0.0.2 = fetch, checkout, pull only (user, 2026-12-06).
-- Confirm the code-mode MCP reading (v0.0.3).
+- Confirm the code-mode MCP reading (Agent access, backlog).
 - How the phone connects (last version).

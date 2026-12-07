@@ -228,10 +228,30 @@ fn batch(log: &mut Followed, first: String) -> Message {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use hub_supervisor::Config;
+    use hub_tasks::{Glab, SecretStore};
 
     use super::*;
-    use crate::Options;
+    use crate::{Options, TaskOptions};
+
+    struct NoSecrets;
+
+    impl SecretStore for NoSecrets {
+        fn get(&self, _: &str) -> hub_tasks::Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn set(&self, _: &str, _: &str) -> hub_tasks::Result<()> {
+            Ok(())
+        }
+
+        fn delete(&self, _: &str) -> hub_tasks::Result<()> {
+            Ok(())
+        }
+    }
 
     #[tokio::test]
     async fn a_client_that_fell_behind_gets_a_snapshot() {
@@ -242,6 +262,12 @@ mod tests {
             ui_dir: dir.path().join("ui"),
             supervisor: Config::default(),
             git_timeouts: hub_git::Timeouts::default(),
+            // The fakes of `tests/api.rs`: no Keychain and no real glab.
+            tasks: TaskOptions {
+                glab: Glab::new("/nonexistent/glab", Duration::from_secs(1)),
+                secrets: Arc::new(NoSecrets),
+                redmine_timeout: Duration::from_secs(1),
+            },
         })
         .unwrap();
 

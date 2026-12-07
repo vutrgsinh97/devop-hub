@@ -4,14 +4,18 @@ Rules for agents working in this repo.
 
 ## Layout
 - `backend/`: Rust workspace (crates hub-core, hub-discovery, hub-supervisor, hub-git,
-  hub-daemon).
+  hub-tasks, hub-daemon).
 - `frontend/`: Vite + React + TypeScript (strict).
 - `docs/notes.md`: product notes and decisions. Read it before changing scope.
 
 ## Scope
-- v0.0.2 = v0.0.1 (workspaces, sources and their processes) + basic Git per source: status,
-  fetch, checkout of an existing branch, pull fast-forward only (see docs/notes.md).
-- The git CLI runs only in hub-git. No other Git writes, no agent access, no auth token.
+- v0.0.3 = v0.0.1 (workspaces, sources and their processes) + v0.0.2 basic Git per source:
+  status, fetch, checkout of an existing branch, pull fast-forward only + a Tasks menu that
+  reads news from GitLab and Redmine (see docs/notes.md).
+- The git CLI runs only in hub-git. No other Git writes, no agent access.
+- glab runs only in hub-tasks, GET requests only. Nothing is written to GitLab or Redmine.
+- The app's own API has no token; source secrets are kept only in the macOS Keychain.
+- Tests never reach a real GitLab or Redmine server or the real Keychain.
 
 ## Verify commands
 - Backend (in `backend/`): `cargo build`, `cargo fmt --check`,
