@@ -1,4 +1,6 @@
+import { ArrowDownToLine, GitBranch as GitBranchIcon, RefreshCw } from "lucide-react";
 import type { MenuEntry } from "@/components/ActionMenu";
+import { plural } from "@/sources";
 import type { GitBranch, GitStatus, GitTarget } from "@/types";
 
 const QUICK_BRANCH = "uat";
@@ -14,7 +16,18 @@ export function quickBranch(branches: GitBranch[] | undefined): GitBranch | unde
   return branches?.find((branch) => branch.name === QUICK_BRANCH && !branch.current);
 }
 
+/** "Git · main ↑1 ↓2 · 3 changes"; ahead and behind count only against an upstream. */
+function menuHeading(title: string, status: GitStatus | null | undefined): string {
+  if (!status) return title;
+  const ahead = status.upstream && status.ahead ? ` ↑${status.ahead}` : "";
+  const behind = status.upstream && status.behind ? ` ↓${status.behind}` : "";
+  const changes = status.changes ? ` · ${plural(status.changes, "change")}` : "";
+  return `${title} · ${status.branch}${ahead}${behind}${changes}`;
+}
+
 interface GitMenuOptions {
+  /** Whose repository it is: tells apart the Git groups of one menu. */
+  target: Pick<GitTarget, "kind" | "id">;
   status: GitStatus | null | undefined;
   /** The repository exists but its status could not be read. */
   statusUnknown?: boolean;
@@ -28,6 +41,7 @@ interface GitMenuOptions {
 
 /** Git entries of a source's menu; none for a source without a repository. */
 export function gitMenu({
+  target,
   status,
   statusUnknown = false,
   busy,
@@ -49,10 +63,16 @@ export function gitMenu({
   else if (!status.upstream) pullLabel = "Pull (no upstream)";
 
   const entries: MenuEntry[] = [
-    { label: "Fetch", disabled: busy, onSelect: onFetch },
-    { label: pullLabel, disabled: busy || dirty || !status?.upstream, onSelect: onPull },
+    { label: "Fetch", icon: RefreshCw, disabled: busy, onSelect: onFetch },
+    {
+      label: pullLabel,
+      icon: ArrowDownToLine,
+      disabled: busy || dirty || !status?.upstream,
+      onSelect: onPull,
+    },
     {
       label: `Checkout…${checkoutHint}`,
+      icon: GitBranchIcon,
       disabled: busy || dirty,
       onSelect: onCheckoutDialog,
     },
@@ -60,9 +80,15 @@ export function gitMenu({
   if (quick) {
     entries.push({
       label: `Checkout ${quick.name}${checkoutHint}`,
+      icon: GitBranchIcon,
       disabled: busy || dirty,
       onSelect: () => onCheckout(quick.name),
     });
   }
-  return entries;
+  const group = {
+    id: gitKey(target),
+    label: menuHeading("Git", status),
+    distinctLabel: menuHeading(`Git (${target.kind})`, status),
+  };
+  return entries.map((entry) => ({ ...entry, group }));
 }

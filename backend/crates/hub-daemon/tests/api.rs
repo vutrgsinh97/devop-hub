@@ -1036,7 +1036,8 @@ async fn git_routes_answer_404_without_a_repository_workspace_or_source() {
 }
 
 /// Makes `repo` fetch through an ssh command that writes the returned `started` file and
-/// then waits until the returned `release` file exists, when it fails.
+/// then waits until the returned `release` file exists, when it fails. It gives up after
+/// about 30 seconds, so a test that fails before the release leaves nothing running.
 fn gated_ssh(sandbox: &Sandbox, repo: &Path, name: &str) -> (PathBuf, PathBuf) {
     let started = sandbox.root().join(format!("{name}.started"));
     let release = sandbox.root().join(format!("{name}.release"));
@@ -1044,7 +1045,7 @@ fn gated_ssh(sandbox: &Sandbox, repo: &Path, name: &str) -> (PathBuf, PathBuf) {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexit 1\n",
+            "#!/bin/sh\necho $$ > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n",
             started.display(),
             release.display()
         ),

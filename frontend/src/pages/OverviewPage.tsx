@@ -13,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { usePressLock } from "@/hooks/usePressLock";
 import { formatCpu, formatRam, runtimeOf, type Runtimes } from "@/metrics";
 import type { Navigate } from "@/navigation";
 import { isActive } from "@/serviceActions";
@@ -35,6 +36,8 @@ export function OverviewPage({ workspaces, runtimes, onNavigate, onAction }: Ove
     })),
   );
   const running = all.filter((row) => isActive(row.runtime));
+  // A row that leaves or joins the list moves another service's Stop under the pointer.
+  const listLock = usePressLock(running.map((row) => row.service.id).join());
   const totalCpu = running.reduce((sum, row) => sum + row.runtime.cpuPercent, 0);
   const totalRam = running.reduce((sum, row) => sum + row.runtime.ramMb, 0);
 
@@ -103,8 +106,8 @@ export function OverviewPage({ workspaces, runtimes, onNavigate, onAction }: Ove
                         service={service}
                         name={serviceLabel(source, service)}
                         runtime={runtime}
-                        actions={["stop", "restart"]}
                         onAction={onAction}
+                        listLock={listLock}
                       />
                     </TableCell>
                   </TableRow>

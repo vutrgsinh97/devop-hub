@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import type { Page } from "@/navigation";
 import type { Workspace } from "@/types";
 
@@ -124,7 +125,13 @@ export function HubSearch({ workspaces, onSelect }: HubSearchProps) {
   }
 
   return (
-    <form role="search" className="relative w-40 lg:w-64" onSubmit={submit} onKeyDown={closeOnEscape}>
+    // Narrowest next to the sidebar on a small window, so the page name stays readable.
+    <form
+      role="search"
+      className="relative w-40 md:w-32 lg:w-64"
+      onSubmit={submit}
+      onKeyDown={closeOnEscape}
+    >
       <Search className="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
       <Input
         ref={inputRef}
@@ -138,7 +145,11 @@ export function HubSearch({ workspaces, onSelect }: HubSearchProps) {
       {!query && (
         <kbd
           aria-hidden="true"
-          className="pointer-events-none absolute top-1.5 right-2 rounded border bg-muted px-1 font-mono text-xs text-muted-foreground"
+          className={cn(
+            "pointer-events-none absolute top-1.5 right-2 rounded border bg-muted px-1 font-mono text-xs text-muted-foreground",
+            // The longer hint would cover the placeholder of the narrowest box.
+            !isMac && "md:max-lg:hidden",
+          )}
         >
           {isMac ? "⌘K" : "Ctrl K"}
         </kbd>

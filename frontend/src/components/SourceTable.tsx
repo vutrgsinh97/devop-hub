@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
@@ -31,6 +31,39 @@ import type { GitStatus, GitStatuses, Service, ServiceAction, Source } from "@/t
 
 const COLUMNS = 8;
 const indents = ["", "pl-7", "pl-14"];
+// Actions and "…" stay at the right edge while the other columns scroll under them. Row colors
+// are translucent, so these cells repeat them as opaque ones; their rows are `group/row`.
+const pinnedCell =
+  "sticky z-1 bg-card bg-clip-padding transition-colors group-hover/row:bg-[color-mix(in_srgb,var(--muted)_50%,var(--card))] group-has-aria-expanded/row:bg-[color-mix(in_srgb,var(--muted)_50%,var(--card))] group-data-[state=selected]/row:bg-muted";
+// `right-11` is the width of the "…" column.
+const actionsCell = cn(pinnedCell, "right-11 shadow-[inset_1px_0_0_var(--border)]");
+/** Room left around a focused control for its focus ring. */
+const FOCUS_GAP = 4;
+
+/**
+ * Scrolls sideways until a control focused from the keyboard is clear of the box's left edge and
+ * of the pinned columns. The browser does not: a control under a sticky cell counts as visible.
+ */
+function scrollClearOfPinned(event: FocusEvent<HTMLTableElement>) {
+  const table = event.currentTarget;
+  const box = table.parentElement;
+  const control = event.target as Element;
+  // Menu content is portalled out of the table but its events still arrive here. A mouse click
+  // must not move what is being clicked.
+  if (!box || !table.contains(control) || !control.matches(":focus-visible")) return;
+  if (control.closest("[data-pinned]")) return;
+  // After the browser's own focus scrolling.
+  requestAnimationFrame(() => {
+    const pinned = table.querySelector("th[data-pinned]");
+    if (!pinned) return;
+    const { left, right, width } = control.getBoundingClientRect();
+    const start = box.getBoundingClientRect().left + FOCUS_GAP;
+    const end = pinned.getBoundingClientRect().left - FOCUS_GAP;
+    // A control wider than the free space shows its start.
+    if (left < start || width > end - start) box.scrollBy({ left: left - start });
+    else if (right > end) box.scrollBy({ left: right - end });
+  });
+}
 
 interface SourceTableProps {
   sources: Source[];
@@ -94,7 +127,11 @@ export function SourceTable({
   function menuCell(name: string, entries: MenuEntry[], onOpen?: () => void) {
     return (
       // Using the menu must not also select or toggle the row.
-      <TableCell className="w-10" onClick={(event) => event.stopPropagation()}>
+      <TableCell
+        data-pinned
+        className={cn(pinnedCell, "right-0 w-11")}
+        onClick={(event) => event.stopPropagation()}
+      >
         <ActionMenu label={`More actions for ${name}`} entries={entries} onOpen={onOpen} />
       </TableCell>
     );
@@ -223,8 +260,9 @@ export function SourceTable({
     // The scroll box is the table's container: its top padding keeps the sticky header from covering a row scrolled into view.
     <Table
       ref={tableRef}
-      containerClassName="scroll-pt-10"
+      containerClassName="@container/services scroll-pt-10"
       aria-label={flat ? "Services" : "Sources"}
+      onFocus={scrollClearOfPinned}
     >
       {/* Sticky cells with an inner shadow: a collapsed row border would scroll away. */}
       <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-card [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
@@ -235,8 +273,11 @@ export function SourceTable({
           <TableHead>Ports</TableHead>
           <TableHead className="text-right">CPU</TableHead>
           <TableHead className="text-right">RAM</TableHead>
-          <TableHead className="text-right">Actions</TableHead>
-          <TableHead>
+          {/* Pinned on both axes: above the other header cells, still below the search results. */}
+          <TableHead data-pinned className="right-11 z-11! text-right shadow-[inset_1px_0_0_var(--border),inset_0_-1px_0_var(--border)]!">
+            Actions
+          </TableHead>
+          <TableHead data-pinned className="right-0 z-11! w-11">
             <span className="sr-only">More actions</span>
           </TableHead>
         </TableRow>
@@ -307,7 +348,7 @@ function SourceRow({ source, runtimes, open, git, onToggle, menuCell }: SourceRo
   const active = running.length > 0;
 
   return (
-    <TableRow className={cn(onToggle && "cursor-pointer")} onClick={onToggle}>
+    <TableRow className={cn("group/row", onToggle && "cursor-pointer")} onClick={onToggle}>
       <TableCell className={indents[1]}>
         <ToggleButton open={open} locked={!onToggle}>
           {source.name}
@@ -331,7 +372,7 @@ function SourceRow({ source, runtimes, open, git, onToggle, menuCell }: SourceRo
       <TableCell className="text-right tabular-nums">
         {active ? formatRam(running.reduce((sum, runtime) => sum + runtime.ramMb, 0)) : "—"}
       </TableCell>
-      <TableCell />
+      <TableCell data-pinned className={actionsCell} />
       {menuCell}
     </TableRow>
   );
@@ -376,7 +417,7 @@ function ServiceRow({
 
   return (
     <TableRow
-      className="cursor-pointer"
+      className="group/row cursor-pointer"
       data-state={selected ? "selected" : undefined}
       onClick={() => onSelect(service.id)}
     >
@@ -410,12 +451,11 @@ function ServiceRow({
       <TableCell className="text-right tabular-nums">
         {active ? formatRam(runtime.ramMb) : "—"}
       </TableCell>
-      <TableCell>
+      <TableCell data-pinned className={actionsCell}>
         <ServiceActions
           service={service}
           name={label}
           runtime={runtime}
-          actions={["run", "stop", "restart", "build", "buildRestart"]}
           onAction={onAction}
         />
       </TableCell>

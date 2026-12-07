@@ -30,33 +30,40 @@ interface AppHeaderProps {
 }
 
 export function AppHeader({ page, workspaces, onNavigate, onNewWorkspace }: AppHeaderProps) {
+  const title =
+    page.kind === "workspace"
+      ? workspaces.find((workspace) => workspace.id === page.workspaceId)?.name
+      : pageTitles[page.kind];
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
       <SidebarTrigger />
       <Separator orientation="vertical" className="my-auto h-4" />
-      <Breadcrumb className="min-w-0">
+      {/* From `md` it takes the free width, so its parts can react to how much that is. */}
+      <Breadcrumb className="min-w-0 md:@container/crumbs md:flex-1">
         <BreadcrumbList className="flex-nowrap">
-          {page.kind === "workspace" ? (
+          {page.kind === "workspace" && (
             <>
-              <BreadcrumbItem>
+              {/* Too narrow to read both parts: only the current page is left. */}
+              <BreadcrumbItem className="@max-[12rem]/crumbs:hidden md:min-w-0">
                 <BreadcrumbLink asChild>
-                  <button type="button" onClick={() => onNavigate({ kind: "workspaces" })}>
+                  <button
+                    type="button"
+                    className="md:truncate"
+                    title="Workspaces"
+                    onClick={() => onNavigate({ kind: "workspaces" })}
+                  >
                     Workspaces
                   </button>
                 </BreadcrumbLink>
               </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbPage>
-                  {workspaces.find((workspace) => workspace.id === page.workspaceId)?.name}
-                </BreadcrumbPage>
-              </BreadcrumbItem>
+              <BreadcrumbSeparator className="@max-[12rem]/crumbs:hidden" />
             </>
-          ) : (
-            <BreadcrumbItem>
-              <BreadcrumbPage>{pageTitles[page.kind]}</BreadcrumbPage>
-            </BreadcrumbItem>
           )}
+          <BreadcrumbItem className="md:min-w-0">
+            <BreadcrumbPage className="md:truncate" title={title}>
+              {title}
+            </BreadcrumbPage>
+          </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
       <div className="ml-auto flex items-center gap-2">

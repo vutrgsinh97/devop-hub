@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus, Loader, Plus, Square } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
@@ -152,6 +152,18 @@ export function WorkspacePage({
     id: source.id,
     name: source.name,
   });
+  const loadSourceBranches = (source: Source) => {
+    // Without a Git status the source has no repository to list: asking gets a 404.
+    if (git.statuses.sources[source.id]) void loadBranches(sourceTarget(source));
+  };
+  // The heading menu of a single source can be opened before the Git status arrives, so its
+  // branches are loaded on whichever comes last.
+  const [headingMenuOpen, setHeadingMenuOpen] = useState(false);
+  const headingStatusKnown = sources.length === 1 && Boolean(git.statuses.sources[sources[0].id]);
+  useEffect(() => {
+    if (headingMenuOpen && headingStatusKnown) loadSourceBranches(sources[0]);
+    // Only these two start a load; the rest is recreated on every render.
+  }, [headingMenuOpen, headingStatusKnown]);
   const serviceTarget = (source: Source, service: Service): GitTarget => ({
     kind: "service",
     id: service.id,
@@ -163,6 +175,7 @@ export function WorkspacePage({
     statusUnknown = false,
   ) =>
     gitMenu({
+      target,
       status,
       statusUnknown,
       busy: git.busy.has(gitKey(target)),
@@ -235,9 +248,8 @@ export function WorkspacePage({
           <ActionMenu
             label={`More actions for ${workspace.name}`}
             entries={menu}
-            onOpen={
-              sources.length === 1 ? () => void loadBranches(sourceTarget(sources[0])) : undefined
-            }
+            onOpen={() => setHeadingMenuOpen(true)}
+            onClose={() => setHeadingMenuOpen(false)}
           />
         </div>
       </PageHeading>
@@ -273,7 +285,7 @@ export function WorkspacePage({
                 gitStatuses={git.statuses}
                 gitBusy={git.busy}
                 ranks={ranks}
-                onMenuOpen={(source) => void loadBranches(sourceTarget(source))}
+                onMenuOpen={loadSourceBranches}
                 onServiceMenuOpen={(source, service) =>
                   void loadBranches(serviceTarget(source, service))
                 }

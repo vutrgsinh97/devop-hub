@@ -1,55 +1,164 @@
-import type { ComponentProps } from "react";
-import { Hammer, Play, RefreshCw, RotateCw, Square, type LucideIcon } from "lucide-react";
+import type { ComponentProps, MouseEvent } from "react";
+import {
+  ChevronDown,
+  Hammer,
+  Loader,
+  Play,
+  RefreshCw,
+  RotateCw,
+  Square,
+  type LucideIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { actionLabels, canRunAction } from "@/serviceActions";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { usePressLock } from "@/hooks/usePressLock";
+import { cn } from "@/lib/utils";
+import { actionLabels, canRunAction, isActive } from "@/serviceActions";
 import type { Service, ServiceAction, ServiceRuntime } from "@/types";
 
-interface ActionButton {
-  icon: LucideIcon;
-  variant: ComponentProps<typeof Button>["variant"];
+const icons: Record<ServiceAction, LucideIcon> = {
+  run: Play,
+  stop: Square,
+  restart: RotateCw,
+  build: Hammer,
+  buildRestart: RefreshCw,
+};
+
+/** The two controls of a service: Run and Build, or Stop and Restart once it has a process. */
+function controlsOf(runtime: ServiceRuntime) {
+  const { state } = runtime.status;
+  const active = isActive(runtime) || state === "starting" || state === "stopping";
+  const primary: ServiceAction = active ? "stop" : "run";
+  // A build leaves the process alone, so a running service that builds shows Build, not Restart.
+  const secondary: ServiceAction = active && state !== "building" ? "restart" : "build";
+  let busy: ServiceAction | undefined;
+  if (state === "stopping") busy = primary;
+  if (state === "building") busy = secondary;
+  return { primary, secondary, busy };
 }
 
-const buttons: Record<ServiceAction, ActionButton> = {
-  run: { icon: Play, variant: "success" },
-  stop: { icon: Square, variant: "destructive" },
-  restart: { icon: RotateCw, variant: "warning" },
-  build: { icon: Hammer, variant: "info" },
-  buildRestart: { icon: RefreshCw, variant: "info" },
-};
+/** Acting on a service must not also select its row. */
+const keepFromRow = (event: MouseEvent) => event.stopPropagation();
 
 interface ServiceActionsProps {
   service: Service;
   /** Names the service for screen readers; service names repeat across sources. */
   name: string;
   runtime: ServiceRuntime;
-  actions: ServiceAction[];
   onAction: (service: Service, action: ServiceAction) => void;
+  /** For a list whose rows move: one lock for the Run and Stop of all of them. */
+  listLock?: { locked: boolean; lock: () => void };
 }
 
-export function ServiceActions({ service, name, runtime, actions, onAction }: ServiceActionsProps) {
+export function ServiceActions({
+  service,
+  name,
+  runtime,
+  onAction,
+  listLock,
+}: ServiceActionsProps) {
+  const { primary, secondary, busy } = controlsOf(runtime);
+  const can = (action: ServiceAction) => canRunAction(action, service, runtime);
+  // Build stays available for a running service, so its menu lists it between the other two.
+  const menu: ServiceAction[] =
+    secondary === "restart" ? ["restart", "build", "buildRestart"] : ["build", "buildRestart"];
+  const optionsLabel = `${actionLabels[secondary]} options`;
+  // Run and Stop take each other's place: a second click or Enter, or one aimed at the control
+  // that was just replaced, must not undo what happened.
+  const ownLock = usePressLock(primary);
+  const locked = ownLock.locked || Boolean(listLock?.locked);
+  const canPress = (action: ServiceAction) => can(action) && !(locked && action === primary);
+
+  function actionButton(
+    action: ServiceAction,
+    variant: ComponentProps<typeof Button>["variant"],
+    className?: string,
+  ) {
+    const Icon = action === busy ? Loader : icons[action];
+    const label = actionLabels[action];
+    return (
+      // The title is on a wrapper: a disabled button gets no pointer events, so no tooltip.
+      <span className="flex" title={label}>
+        <Button
+          size="sm"
+          variant={variant}
+          className={className}
+          aria-label={`${label} ${name}`}
+          disabled={!canPress(action)}
+          onClick={(event) => {
+            keepFromRow(event);
+            if (action === primary) {
+              ownLock.lock();
+              listLock?.lock();
+            }
+            onAction(service, action);
+          }}
+        >
+          <Icon className={cn(action === busy && "animate-spin")} />
+          {/* Icon only in a narrow services table, so the pinned columns leave room for the rest. */}
+          <span className="@max-3xl/services:hidden">{label}</span>
+        </Button>
+      </span>
+    );
+  }
+
+  // A disabled control is neutral: only an action that can run is colored.
+  let primaryVariant: ComponentProps<typeof Button>["variant"] = "ghost";
+  if (canPress(primary)) primaryVariant = primary === "run" ? "success" : "destructive";
+  // Stronger than the variants' own hover, which is hard to see on a hovered row.
+  const primaryHover =
+    primary === "run"
+      ? "hover:bg-success/25 dark:hover:bg-success/35"
+      : "hover:bg-destructive/25 dark:hover:bg-destructive/35";
+
   return (
     <div className="flex justify-end gap-1">
-      {actions.map((action) => {
-        const { icon: Icon, variant } = buttons[action];
-        const label = actionLabels[action];
-        return (
-          <Button
-            key={action}
-            size="sm"
-            variant={variant}
-            aria-label={`${label} ${name}`}
-            disabled={!canRunAction(action, service, runtime)}
-            // Acting on a service must not also select its row.
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction(service, action);
-            }}
-          >
-            <Icon />
-            {label}
-          </Button>
-        );
-      })}
+      {actionButton(primary, primaryVariant, canPress(primary) ? primaryHover : undefined)}
+      <div className="flex">
+        {/* Bordered at rest, so the neutral pair still reads as a button. */}
+        {actionButton(secondary, "neutral", "rounded-r-none border-border")}
+        {/* Not modal, like the "…" menu: the rest of the page stays usable. */}
+        <DropdownMenu modal={false}>
+          <span className="flex" title={optionsLabel}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="icon-sm"
+                variant="neutral"
+                className="w-5 rounded-l-none border-border border-l-0"
+                aria-label={`${optionsLabel} for ${name}`}
+                disabled={!menu.some(can)}
+                onClick={keepFromRow}
+              >
+                <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+          </span>
+          {/* Portalled, but React still passes its clicks to the row. */}
+          <DropdownMenuContent align="end" className="w-auto min-w-40" onClick={keepFromRow}>
+            {menu.map((action) => {
+              const Icon = icons[action];
+              const label = actionLabels[action];
+              return (
+                <DropdownMenuItem
+                  key={action}
+                  aria-label={`${label} ${name}`}
+                  title={label}
+                  disabled={!can(action)}
+                  onSelect={() => onAction(service, action)}
+                >
+                  <Icon />
+                  {label}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }
