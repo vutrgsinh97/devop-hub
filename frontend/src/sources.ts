@@ -1,4 +1,4 @@
-import type { Service, Source, Workspace } from "./types";
+import type { GitStatuses, Service, Source, Workspace } from "./types";
 
 export function normalizePath(path: string): string {
   return path.trim().replace(/\/+$/, "");
@@ -128,6 +128,19 @@ export function searchServices(
     if (whole || services.length > 0) found.set(source.id, services);
   }
   return found;
+}
+
+/** A listed service has a repository of its own, also when its status could not be read. */
+export function hasOwnRepository(service: Service, statuses: GitStatuses): boolean {
+  return service.id in statuses.services;
+}
+
+/**
+ * The only service of a source is all there is of it, so it carries the source's actions.
+ * Not with a single source: the page heading has them then.
+ */
+export function standsForSource(sources: Source[], source: Source): boolean {
+  return sources.length > 1 && source.services.length === 1;
 }
 
 /** A service named after its source needs no second name. */

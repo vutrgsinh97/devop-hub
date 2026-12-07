@@ -21,10 +21,12 @@ import { isActive } from "@/serviceActions";
 import { gitKey } from "@/git";
 import {
   groupSources,
+  hasOwnRepository,
   inRankOrder,
   plural,
   searchServices,
   serviceLabel,
+  standsForSource,
   type ServiceRanks,
 } from "@/sources";
 import type { GitStatus, GitStatuses, Service, ServiceAction, Source } from "@/types";
@@ -148,28 +150,27 @@ export function SourceTable({
 
   /** Present only for a service with a repository of its own. */
   const ownGitOf = (service: Service): GitInfo | undefined =>
-    // A listed service has a repository of its own, also when its status could not be read.
-    service.id in gitStatuses.services
+    hasOwnRepository(service, gitStatuses)
       ? {
           status: gitStatuses.services[service.id],
           busy: gitBusy.has(gitKey({ kind: "service", id: service.id })),
         }
       : undefined;
 
-  /** `standsForSource` is set on the row that is all there is of its source. */
+  /** `forSource` is set on the row that is all there is of its source. */
   function serviceRow(
     source: Source,
     service: Service,
     title: string,
     level: number,
-    standsForSource = false,
+    forSource = false,
   ) {
     const entries = serviceMenu(source, service);
-    if (standsForSource) entries.push(...sourceMenu(source));
-    const git = standsForSource ? gitOf(source) : undefined;
+    if (forSource) entries.push(...sourceMenu(source));
+    const git = forSource ? gitOf(source) : undefined;
     const ownGit = ownGitOf(service);
     function onMenuOpened() {
-      if (standsForSource) onMenuOpen(source);
+      if (forSource) onMenuOpen(source);
       if (ownGit) onServiceMenuOpen(source, service);
     }
     return (
@@ -178,7 +179,7 @@ export function SourceTable({
         title={title}
         // A row titled after its source still says which service it is, if the names differ.
         serviceName={title === service.name ? undefined : service.name}
-        sourceBranch={standsForSource ? source.branch : null}
+        sourceBranch={forSource ? source.branch : null}
         git={git}
         ownGit={ownGit}
         indent={indents[level]}
@@ -191,15 +192,16 @@ export function SourceTable({
         menuCell={menuCell(
           serviceLabel(source, service),
           entries,
-          standsForSource || ownGit ? onMenuOpened : undefined,
+          forSource || ownGit ? onMenuOpened : undefined,
         )}
       />
     );
   }
 
   function sourceRows(source: Source) {
-    const [only, ...others] = source.services;
-    if (only && others.length === 0) return serviceRow(source, only, source.name, 1, true);
+    if (standsForSource(sources, source)) {
+      return serviceRow(source, source.services[0], source.name, 1, true);
+    }
 
     const open = searching || openSources.has(source.id);
     return (
@@ -423,7 +425,13 @@ function ServiceRow({
     >
       <TableCell className={indent}>
         {/* A real button so the row can also be selected from the keyboard. */}
-        <Button variant="link" className="h-auto px-0" aria-pressed={selected}>
+        <Button
+          variant="link"
+          className="h-auto px-0"
+          aria-pressed={selected}
+          // The drawer gives the focus back to this button when it closes.
+          data-service-name={service.id}
+        >
           {title}
         </Button>
         {(serviceName || sourceBranch || service.branch || git?.busy || git?.status || ownGit) && (

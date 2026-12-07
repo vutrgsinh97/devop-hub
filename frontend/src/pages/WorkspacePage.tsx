@@ -6,8 +6,8 @@ import { CheckoutDialog } from "@/components/CheckoutDialog";
 import { EmptyState } from "@/components/EmptyState";
 import { GitMarks } from "@/components/GitMarks";
 import { ListSearch } from "@/components/ListSearch";
-import { LogViewer } from "@/components/LogViewer";
 import { PageHeading } from "@/components/PageHeading";
+import { ServiceDrawer, type DrawerService } from "@/components/ServiceDrawer";
 import { SourceTable } from "@/components/SourceTable";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -22,7 +22,14 @@ import {
 } from "@/metrics";
 import type { Focus, ManageRequest } from "@/navigation";
 import { canRemove } from "@/serviceActions";
-import { groupSources, inRankOrder, plural, rankServices, serviceLabel, servicesOf } from "@/sources";
+import {
+  hasOwnRepository,
+  plural,
+  rankServices,
+  serviceLabel,
+  servicesOf,
+  standsForSource,
+} from "@/sources";
 import type {
   GitStatus,
   GitTarget,
@@ -33,6 +40,13 @@ import type {
   Source,
   Workspace,
 } from "@/types";
+
+/** Heads each Git group with its distinct label ("Git (source)") when it is shown alone. */
+function withDistinctHeading(entries: MenuEntry[]): MenuEntry[] {
+  return entries.map((entry) =>
+    entry.group ? { ...entry, group: { ...entry.group, label: entry.group.distinctLabel } } : entry,
+  );
+}
 
 function sourceMenu(
   workspaceId: string,
@@ -101,11 +115,8 @@ export function WorkspacePage({
   onGitChanged,
   onGitFailed,
 }: WorkspacePageProps) {
-  const [serviceId, setServiceId] = useState(
-    () =>
-      focus?.serviceId ??
-      workspace.sources.find((source) => source.id === focus?.sourceId)?.services[0]?.id,
-  );
+  /** The service in the drawer; the drawer is closed without one. */
+  const [serviceId, setServiceId] = useState(focus?.serviceId);
   const [query, setQuery] = useState("");
   const [checkingOut, setCheckingOut] = useState<GitTarget>();
   const { sources } = workspace;
@@ -128,13 +139,7 @@ export function WorkspacePage({
     [sources, git.statuses],
   );
   const items = servicesOf(workspace);
-  // Without a choice, the logs follow the first row of the table.
-  const firstShown = groupSources(sources)
-    .flatMap((group) => group.sources)
-    .flatMap((source) => inRankOrder(source.services, ranks))[0]?.id;
-  const selected =
-    items.find((item) => item.service.id === serviceId) ??
-    items.find((item) => item.service.id === firstShown);
+  const selected = items.find((item) => item.service.id === serviceId);
   const running = runningServices(workspaceServices(workspace), runtimes).length;
   const counts = [
     plural(sources.length, "source"),
@@ -188,13 +193,10 @@ export function WorkspacePage({
           .checkout(target, branch)
           .catch((error) => onGitFailed(`Checkout failed for ${target.name}`, error)),
     });
+  const sourceGitEntries = (source: Source) =>
+    gitEntries(sourceTarget(source), git.statuses.sources[source.id]);
   const sourceEntries = (source: Source) =>
-    sourceMenu(
-      workspaceId,
-      source.id,
-      onManage,
-      gitEntries(sourceTarget(source), git.statuses.sources[source.id]),
-    );
+    sourceMenu(workspaceId, source.id, onManage, sourceGitEntries(source));
   const menu: MenuEntry[] = [
     {
       label: "Rename workspace",
@@ -208,6 +210,56 @@ export function WorkspacePage({
   ];
   // For the same reason its menu entries are in the workspace menu.
   if (sources.length === 1) menu.push(...sourceEntries(sources[0]));
+  // Listed with null: it has a repository, the status failed.
+  const statusFailed = (service: Service) =>
+    hasOwnRepository(service, git.statuses) && !git.statuses.services[service.id];
+  const serviceGitEntries = (source: Source, service: Service) =>
+    gitEntries(
+      serviceTarget(source, service),
+      git.statuses.services[service.id],
+      statusFailed(service),
+    );
+  const serviceEntries = (source: Source, service: Service, repoEntries: MenuEntry[] = []) =>
+    serviceMenu(
+      { workspaceId, sourceId: source.id, serviceId: service.id },
+      runtimeOf(runtimes, service),
+      onManage,
+      [...serviceGitEntries(source, service), ...repoEntries],
+    );
+  const loadServiceBranches = (source: Source, service: Service) =>
+    void loadBranches(serviceTarget(source, service));
+
+  function drawerService({ source, service }: { source: Source; service: Service }): DrawerService {
+    const listed = hasOwnRepository(service, git.statuses);
+    const ownRepo = listed || Boolean(service.branch);
+    const target = ownRepo ? serviceTarget(source, service) : sourceTarget(source);
+    const forSource = standsForSource(sources, source);
+    // As in the table, a row that stands for its source offers all of the source's entries.
+    // The drawer also gives a service in the source's repository that repository's Git actions,
+    // headed as the source's so the user sees that they reach every service sharing it.
+    const entries = forSource
+      ? [...serviceEntries(source, service), ...sourceEntries(source)]
+      : serviceEntries(
+          source,
+          service,
+          ownRepo ? [] : withDistinctHeading(sourceGitEntries(source)),
+        );
+    return {
+      source,
+      service,
+      runtime: runtimeOf(runtimes, service),
+      git: {
+        status: ownRepo ? git.statuses.services[service.id] : git.statuses.sources[source.id],
+        busy: git.busy.has(gitKey(target)),
+        unavailable: statusFailed(service),
+      },
+      menu: entries,
+      onMenuOpen: () => {
+        if (forSource || !ownRepo) loadSourceBranches(source);
+        if (listed) loadServiceBranches(source, service);
+      },
+    };
+  }
 
   return (
     <>
@@ -269,52 +321,37 @@ export function WorkspacePage({
           description="Reading the Git status of the sources…"
         />
       ) : (
-        <>
-          {/* Takes the height the logs leave and scrolls inside; below the minimum the page scrolls. */}
-          <Card className="min-h-56 flex-1">
-            <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-              <ListSearch value={query} onChange={setQuery} />
-              <SourceTable
-                sources={sources}
-                runtimes={runtimes}
-                selectedId={selected?.service.id}
-                openSourceId={focus?.sourceId}
-                query={query}
-                onSelect={setServiceId}
-                onAction={onAction}
-                gitStatuses={git.statuses}
-                gitBusy={git.busy}
-                ranks={ranks}
-                onMenuOpen={loadSourceBranches}
-                onServiceMenuOpen={(source, service) =>
-                  void loadBranches(serviceTarget(source, service))
-                }
-                sourceMenu={sourceEntries}
-                serviceMenu={(source, service) =>
-                  serviceMenu(
-                    { workspaceId, sourceId: source.id, serviceId: service.id },
-                    runtimeOf(runtimes, service),
-                    onManage,
-                    gitEntries(
-                      serviceTarget(source, service),
-                      git.statuses.services[service.id],
-                      // Listed with null: it has a repository, the status failed.
-                      service.id in git.statuses.services && !git.statuses.services[service.id],
-                    ),
-                  )
-                }
-              />
-            </CardContent>
-          </Card>
-          <LogViewer
-            service={selected?.service}
-            title={selected && serviceLabel(selected.source, selected.service)}
-            log={log}
-            onWatch={onWatchLog}
-            className="h-72 shrink-0"
-          />
-        </>
+        // Takes the remaining height and scrolls inside; below the minimum the page scrolls.
+        <Card className="min-h-56 flex-1">
+          <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
+            <ListSearch value={query} onChange={setQuery} />
+            <SourceTable
+              sources={sources}
+              runtimes={runtimes}
+              selectedId={selected?.service.id}
+              openSourceId={focus?.sourceId}
+              query={query}
+              onSelect={setServiceId}
+              onAction={onAction}
+              gitStatuses={git.statuses}
+              gitBusy={git.busy}
+              ranks={ranks}
+              onMenuOpen={loadSourceBranches}
+              onServiceMenuOpen={loadServiceBranches}
+              sourceMenu={sourceEntries}
+              serviceMenu={serviceEntries}
+            />
+          </CardContent>
+        </Card>
       )}
+      <ServiceDrawer
+        // Not before the Git status: the header and menu depend on it.
+        item={git.loaded && selected ? drawerService(selected) : undefined}
+        log={log}
+        onWatchLog={onWatchLog}
+        onAction={onAction}
+        onClose={() => setServiceId(undefined)}
+      />
       <CheckoutDialog
         target={checkingOut}
         busyKeys={git.busy}

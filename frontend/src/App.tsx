@@ -131,7 +131,9 @@ export default function App() {
         onNavigate={navigate}
         onNewWorkspace={openNewWorkspace}
       />
-      <SidebarInset className="min-w-0 overflow-hidden">
+      {/* From the 2xl breakpoint (window ≥ 1536px) the page is pushed aside while the drawer is open.
+          Below it the drawer overlays the page: narrow windows cannot fit the table beside it. */}
+      <SidebarInset className="min-w-0 overflow-hidden [body:has([data-service-drawer][data-state=open])_&]:2xl:pr-[min(50vw,var(--container-3xl))]">
         <AppHeader
           page={page}
           workspaces={workspaces}
