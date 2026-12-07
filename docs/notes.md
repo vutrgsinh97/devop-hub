@@ -68,6 +68,8 @@
   (no raw HTML); images are shown as links, not loaded; only full web addresses open in a new tab
   (user, 2026-12-07).
 - Cards already listed get their issue info by a batched read (backfill); older notes count as read.
+- "Copy for agent" (cards and Redmine drawer) copies a short prompt (title, link, what is new) to the
+  clipboard for the user to paste; it gives agents no access (user, 2026-12-07); marks nothing seen (default, accepted with the plan).
 - Known limits: devops-hub only reads (nothing is written to GitLab or Redmine); pipelines and approvals
   are not tracked; Redmine @mentions are not covered; no timer and no notifications outside the page.
 

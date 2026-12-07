@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Inbox, Loader, MessageSquare, RefreshCw, ServerOff } from "lucide-react";
+import { gitlabPrompt, redminePrompt } from "@/agentPrompt";
+import { CopyPromptButton } from "@/components/CopyPromptButton";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { FormError } from "@/components/FormError";
@@ -204,7 +206,8 @@ function ItemList({ source, includeHidden, tasks }: ItemListProps) {
         <CardHeader>
           <CardTitle className="[overflow-wrap:anywhere]">{latest?.title}</CardTitle>
           <CardDescription>{latest?.project}</CardDescription>
-          <CardAction>
+          <CardAction className="flex gap-1">
+            <CopyPromptButton text={gitlabPrompt(page, group)} />
             <HideButton
               hidden={Boolean(latest?.hidden)}
               onClick={() => void tasks.setCardHidden(source, page, !latest?.hidden)}
@@ -330,7 +333,8 @@ function IssueCard({ issue, tasks, onOpen }: IssueCardProps) {
             </div>
           )}
         </div>
-        <CardAction className="relative">
+        <CardAction className="relative flex gap-1">
+          <CopyPromptButton text={redminePrompt(issue)} />
           <HideButton
             hidden={issue.hidden}
             onClick={() => void tasks.setCardHidden("redmine", issue.url, !issue.hidden)}

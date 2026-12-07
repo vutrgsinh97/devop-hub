@@ -1,5 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Check, ExternalLink, Loader } from "lucide-react";
+import { redminePrompt } from "@/agentPrompt";
+import { CopyPromptButton } from "@/components/CopyPromptButton";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { Markdown } from "@/components/Markdown";
 import { TaskItemRow } from "@/components/TaskItemRow";
@@ -107,12 +109,15 @@ function DrawerBody({ issue, live, tasks }: DrawerBodyProps) {
           {tracker && `${tracker} `}#{issue.id} {details?.subject ?? issue.subject}
         </SheetTitle>
         <SheetDescription className="sr-only">Details of the Redmine issue</SheetDescription>
-        <Button variant="outline" size="sm" asChild>
-          <a href={issue.url} target="_blank" rel="noreferrer">
-            <ExternalLink />
-            Open in Redmine
-          </a>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <a href={issue.url} target="_blank" rel="noreferrer">
+              <ExternalLink />
+              Open in Redmine
+            </a>
+          </Button>
+          <CopyPromptButton text={redminePrompt(issue)} />
+        </div>
       </SheetHeader>
       <div className="@container min-h-0 flex-1 overflow-auto px-4 pb-4">
         {live ? (
