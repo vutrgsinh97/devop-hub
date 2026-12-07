@@ -41,9 +41,9 @@ const comingLater: { label: string; when: string; icon: LucideIcon }[] = [
 function serviceState(connection: Connection, address: string): { label: string; dot: string } {
   switch (connection) {
     case "connecting":
-      return { label: `Connecting to ${address}`, dot: "animate-pulse bg-amber-500" };
+      return { label: `Connecting to ${address}`, dot: "animate-pulse bg-warning" };
     case "online":
-      return { label: `Running on ${address}`, dot: "bg-emerald-500" };
+      return { label: `Running on ${address}`, dot: "bg-success" };
     case "offline":
       return { label: `Not running on ${address}`, dot: "bg-destructive" };
   }
@@ -212,7 +212,7 @@ function WorkspaceItem({ name, running, active, onClick }: WorkspaceItemProps) {
       </SidebarMenuButton>
       {running && (
         // On the icon's corner when the sidebar is collapsed to icons.
-        <span className="pointer-events-none absolute top-3 right-2 size-2 rounded-full bg-emerald-500 group-data-[collapsible=icon]:top-1 group-data-[collapsible=icon]:right-1">
+        <span className="pointer-events-none absolute top-3 right-2 size-2 rounded-full bg-success shadow-running group-data-[collapsible=icon]:top-1 group-data-[collapsible=icon]:right-1">
           <span className="sr-only">{name} has running services</span>
         </span>
       )}

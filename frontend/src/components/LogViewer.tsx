@@ -64,7 +64,7 @@ export function LogViewer({ service, title, log, onWatch, className }: LogViewer
           tabIndex={0}
           role="log"
           aria-label="Log output"
-          className="min-h-0 flex-1 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs leading-5"
+          className="min-h-0 flex-1 overflow-auto rounded-lg border bg-log-bg p-3 font-mono text-xs leading-5 text-log-foreground"
         >
           {visible.length === 0 ? (
             <p className="text-muted-foreground">No log lines. New output will appear here.</p>

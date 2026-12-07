@@ -1,10 +1,22 @@
+import { useId } from "react";
 import { PageHeading } from "@/components/PageHeading";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { DATA_FOLDER, servicePort, versionLabel } from "@/appInfo";
 import type { ServiceInfo } from "@/types";
+import { usePalette, type Palette } from "@/usePalette";
 
 /** `info` is undefined until the service has answered once. */
 export function SettingsPage({ info }: { info: ServiceInfo | undefined }) {
+  const paletteId = useId();
+  const [palette, setPalette] = usePalette();
   const rows = [
     { label: "Version", value: versionLabel(info) },
     { label: "Port", value: servicePort(info) },
@@ -28,6 +40,22 @@ export function SettingsPage({ info }: { info: ServiceInfo | undefined }) {
               </div>
             ))}
           </dl>
+        </CardContent>
+      </Card>
+      <Card className="max-w-2xl shrink-0">
+        <CardContent className="grid items-center gap-1 sm:grid-cols-[10rem_1fr]">
+          <Label htmlFor={paletteId} className="text-muted-foreground">
+            Theme
+          </Label>
+          <Select value={palette} onValueChange={(value) => setPalette(value as Palette)}>
+            <SelectTrigger id={paletteId} className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="frost">Frost</SelectItem>
+              <SelectItem value="tempest">Tempest</SelectItem>
+            </SelectContent>
+          </Select>
         </CardContent>
       </Card>
     </>

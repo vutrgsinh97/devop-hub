@@ -3,12 +3,12 @@ import { cn } from "@/lib/utils";
 import type { ServiceRuntime, ServiceStatus } from "@/types";
 
 const styles: Record<ServiceStatus["state"], { label: string; dot: string }> = {
-  stopped: { label: "Stopped", dot: "bg-muted-foreground/50" },
-  starting: { label: "Starting", dot: "animate-pulse bg-amber-500" },
-  running: { label: "Running", dot: "bg-emerald-500" },
-  stopping: { label: "Stopping", dot: "animate-pulse bg-amber-500" },
-  building: { label: "Building", dot: "animate-pulse bg-blue-500" },
-  exited: { label: "Exited", dot: "bg-orange-500" },
+  stopped: { label: "Stopped", dot: "bg-status-idle" },
+  starting: { label: "Starting", dot: "animate-pulse bg-warning" },
+  running: { label: "Running", dot: "bg-success shadow-running" },
+  stopping: { label: "Stopping", dot: "animate-pulse bg-warning" },
+  building: { label: "Building", dot: "animate-pulse bg-info" },
+  exited: { label: "Exited", dot: "bg-destructive" },
 };
 
 function statusText(status: ServiceStatus): string {

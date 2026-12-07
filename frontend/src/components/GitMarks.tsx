@@ -52,7 +52,7 @@ export function GitMarks({ status, busy, unavailable = false }: GitMarksProps) {
           className="inline-flex items-center gap-1"
           title={changedItems}
         >
-          <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />
+          <span aria-hidden className="size-1.5 rounded-full bg-warning" />
           <span aria-hidden>{plural(changes, "change")}</span>
           <span className="sr-only">{changedItems}</span>
         </span>
