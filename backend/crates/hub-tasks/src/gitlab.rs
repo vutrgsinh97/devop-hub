@@ -16,7 +16,7 @@ use nix::unistd::Pid;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::sources::{Fetched, MrSnapshot, Snapshots, Source, SourceKind};
+use crate::sources::{Fetched, MrSnapshot, PipelineSnapshot, Snapshots, Source, SourceKind};
 use crate::time::{format_utc, now_ms, parse_rfc3339};
 use crate::{Error, ItemKind, Result, TaskItem};
 
@@ -71,16 +71,23 @@ struct MergeRequest {
     title: String,
     state: String,
     #[serde(default)]
-    draft: bool,
-    detailed_merge_status: Option<String>,
-    #[serde(default)]
     user_notes_count: u64,
     updated_at: String,
-    merged_at: Option<String>,
-    closed_at: Option<String>,
     web_url: String,
-    author: Option<User>,
     references: Option<References>,
+}
+
+/// What only the answer for a single merge request has.
+#[derive(Deserialize)]
+struct MergeRequestDetail {
+    head_pipeline: Option<Pipeline>,
+}
+
+#[derive(Deserialize)]
+struct Pipeline {
+    id: u64,
+    status: String,
+    finished_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -99,31 +106,6 @@ struct Note {
 }
 
 impl MergeRequest {
-    fn snapshot(&self, before: Option<&MrSnapshot>) -> MrSnapshot {
-        let detailed_merge_status = match self.detailed_merge_status.as_deref() {
-            // GitLab is still working it out: what was known stays.
-            Some("checking" | "unchecked" | "preparing") => {
-                before.and_then(|before| before.detailed_merge_status.clone())
-            }
-            _ => self.detailed_merge_status.clone(),
-        };
-        MrSnapshot {
-            state: self.state.clone(),
-            draft: self.draft,
-            detailed_merge_status,
-            user_notes_count: self.user_notes_count,
-        }
-    }
-
-    /// When it was merged or closed, if it is.
-    fn ended_at(&self) -> Option<&str> {
-        match self.state.as_str() {
-            "merged" => self.merged_at.as_deref(),
-            "closed" => self.closed_at.as_deref(),
-            _ => None,
-        }
-    }
-
     fn item(&self, id: String, kind: ItemKind, reason: String, occurred_at: u64) -> TaskItem {
         let project = self.references.as_ref().map_or_else(
             || format!("project {}", self.project_id),
@@ -186,6 +168,65 @@ impl GitLab {
         Ok(all)
     }
 
+    /// The head pipeline of a merge request, and the row if it has news. `before` is the
+    /// one remembered.
+    fn pipeline(
+        &self,
+        mr: &MergeRequest,
+        before: Option<&PipelineSnapshot>,
+        since: u64,
+        started: u64,
+    ) -> Result<(Option<PipelineSnapshot>, Option<TaskItem>)> {
+        // The lists do not carry it.
+        let path = format!("projects/{}/merge_requests/{}", mr.project_id, mr.iid);
+        // One that cannot be read must not hold back the news of the others.
+        let Ok(output) = self.get(&path) else {
+            return Ok((before.cloned(), None));
+        };
+        let detail: MergeRequestDetail = self.parse(&output)?;
+        let Some(pipeline) = detail.head_pipeline else {
+            return Ok((before.cloned(), None));
+        };
+        let now = PipelineSnapshot {
+            id: pipeline.id,
+            status: pipeline.status,
+        };
+        let finished = pipeline.finished_at.as_deref().map(time_of).transpose()?;
+        let changed = match before {
+            Some(before) => *before != now,
+            // Never read before, so only the time tells whether this is news.
+            None => finished.is_some_and(|at| at >= since),
+        };
+        let reason = match now.status.as_str() {
+            "success" => "Pipeline passed",
+            "failed" => "Pipeline failed",
+            "canceled" => "Pipeline canceled",
+            _ => return Ok((Some(now), None)),
+        };
+        if !changed {
+            return Ok((Some(now), None));
+        }
+        // A retry that ends the same way is a row only if a refetch saw it unfinished, as
+        // only the id and status are compared. The finish time gives that row its own id.
+        let id = format!(
+            "gitlab:pipeline:{}:{}:{}:{}:{}",
+            self.host,
+            mr.id,
+            now.id,
+            now.status,
+            pipeline.finished_at.as_deref().unwrap_or_default()
+        );
+        let mut item = mr.item(
+            id,
+            ItemKind::Pipeline,
+            reason.to_owned(),
+            finished.unwrap_or(started),
+        );
+        // The anchor keeps the row on the card of its merge request.
+        item.url = format!("{}#pipeline_{}", mr.web_url, now.id);
+        Ok((Some(now), Some(item)))
+    }
+
     /// Standard output of one GET. `glab` runs in a group of its own, so that on a
     /// timeout what it started is killed with it.
     fn get(&self, path: &str) -> Result<Vec<u8>> {
@@ -246,67 +287,33 @@ impl Source for GitLab {
         let query = format!("state=all&updated_after={}&per_page=100", format_utc(since));
         let mut mine: Vec<MergeRequest> =
             self.list(&format!("merge_requests?scope=created_by_me&{query}"))?;
-        // An open one may change (comments, a moved target branch) without a newer
-        // `updated_at`, so all of them are compared.
+        // An open one may change (comments, its pipeline) without a newer `updated_at`,
+        // so all of them are compared.
         let open: Vec<MergeRequest> =
             self.list("merge_requests?scope=created_by_me&state=opened&per_page=100")?;
         let listed: HashSet<u64> = mine.iter().map(|mr| mr.id).collect();
         mine.extend(open.into_iter().filter(|mr| !listed.contains(&mr.id)));
-        let reviews: Vec<MergeRequest> =
-            self.list(&format!("merge_requests?scope=reviews_for_me&{query}"))?;
 
         let mut items = Vec::new();
         let mut snapshots = previous.clone();
 
-        for mr in &reviews {
-            if mr.state == "opened" && snapshots.review_ids.insert(mr.id) {
-                let mut item = mr.item(
-                    format!("gitlab:review:{}:{}", self.host, mr.id),
-                    ItemKind::Review,
-                    "Review requested".to_owned(),
-                    time_of(&mr.updated_at)?,
-                );
-                item.actor = mr.author.as_ref().map(|author| author.name.clone());
-                items.push(item);
+        for mr in &mine {
+            let mut pipeline = previous
+                .merge_requests
+                .get(&mr.id)
+                .and_then(|before| before.pipeline.clone());
+            if mr.state == "opened" {
+                let (now, item) = self.pipeline(mr, pipeline.as_ref(), since, started)?;
+                pipeline = now;
+                items.extend(item);
             }
-        }
-
-        let mut compared = HashSet::new();
-        for mr in mine.iter().chain(&reviews) {
-            if !compared.insert(mr.id) {
-                continue;
-            }
-            let before = previous.merge_requests.get(&mr.id);
-            let now = mr.snapshot(before);
-            let change = match before {
-                Some(before) => {
-                    status_change(before, &now).map(|reason| (reason, mr.updated_at.as_str()))
-                }
-                // Never seen before, so only the time tells whether this is news.
-                None => match mr.ended_at() {
-                    Some(at) if time_of(at)? >= since => Some((words(&mr.state), at)),
-                    _ => None,
+            snapshots.merge_requests.insert(
+                mr.id,
+                MrSnapshot {
+                    user_notes_count: mr.user_notes_count,
+                    pipeline,
                 },
-            };
-            if let Some((reason, at)) = change {
-                let id = format!(
-                    "gitlab:status:{}:{}:{}:{}:{}:{}",
-                    self.host,
-                    mr.id,
-                    mr.updated_at,
-                    now.state,
-                    now.draft,
-                    now.detailed_merge_status.as_deref().unwrap_or_default()
-                );
-                // An `updated_at` from before the cursor does not tell when this happened.
-                let occurred_at = if time_of(&mr.updated_at)? < since {
-                    started
-                } else {
-                    time_of(at)?
-                };
-                items.push(mr.item(id, ItemKind::Status, reason, occurred_at));
-            }
-            snapshots.merge_requests.insert(mr.id, now);
+            );
         }
 
         for mr in &mine {
@@ -352,43 +359,6 @@ impl Source for GitLab {
             reread_authors: BTreeMap::new(),
         })
     }
-}
-
-/// What to say about the difference, if there is one worth saying.
-fn status_change(before: &MrSnapshot, now: &MrSnapshot) -> Option<String> {
-    // A new state says it all; the other fields only follow from it.
-    if before.state != now.state {
-        return Some(match now.state.as_str() {
-            "opened" => "Reopened".to_owned(),
-            other => words(other),
-        });
-    }
-    let mut changes = Vec::new();
-    if before.draft != now.draft {
-        changes.push(if now.draft { "Draft on" } else { "Draft off" }.to_owned());
-    }
-    // Nothing known before (first seen while GitLab was checking) is not a change.
-    if before.detailed_merge_status.is_some()
-        && before.detailed_merge_status != now.detailed_merge_status
-    {
-        match now.detailed_merge_status.as_deref() {
-            // Already said by "Draft on".
-            Some("draft_status") | None => {}
-            Some("need_rebase") => changes.push("Needs rebase".to_owned()),
-            Some("conflict") => changes.push("Has conflicts".to_owned()),
-            Some(other) => changes.push(words(other)),
-        }
-    }
-    (!changes.is_empty()).then(|| changes.join(", "))
-}
-
-/// `not_approved` → `Not approved`.
-fn words(value: &str) -> String {
-    let mut text = value.replace('_', " ");
-    if let Some(first) = text.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    text
 }
 
 fn time_of(text: &str) -> Result<u64> {

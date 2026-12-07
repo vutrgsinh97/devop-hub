@@ -71,7 +71,7 @@ export interface TaskSource {
 export interface TaskItem {
   id: string;
   source: TaskSourceName;
-  kind: "review" | "status" | "comment" | "issue";
+  kind: "review" | "status" | "comment" | "issue" | "pipeline";
   /** Of the merge request or issue. */
   title: string;
   reason: string;

@@ -1,5 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Eye, EyeOff, Inbox, Loader, MessageSquare, RefreshCw, ServerOff } from "lucide-react";
+import {
+  Bell,
+  Eye,
+  EyeOff,
+  Inbox,
+  Loader,
+  MessageSquare,
+  RefreshCw,
+  ServerOff,
+} from "lucide-react";
 import { gitlabPrompt, redminePrompt } from "@/agentPrompt";
 import { CopyPromptButton } from "@/components/CopyPromptButton";
 import { EmptyState } from "@/components/EmptyState";
@@ -23,12 +32,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRequest } from "@/hooks/useRequest";
-import { useRedmineIssues, useTaskItems, type Tasks } from "@/hooks/useTasks";
+import { taskSourceLabels, useRedmineIssues, useTaskItems, type Tasks } from "@/hooks/useTasks";
+import { notificationPermission } from "@/notifications";
 import { parentLabel } from "@/parentLabel";
 import { deadline, formatDate, timeAgo } from "@/taskTime";
 import type { ListedTaskItem, RedmineIssue, TaskSource, TaskSourceName } from "@/types";
-
-const sourceLabels: Record<TaskSourceName, string> = { gitlab: "GitLab", redmine: "Redmine" };
 
 /** Items of the same merge request or issue, which is their address without the anchor. */
 function groupItems(items: ListedTaskItem[]): [string, ListedTaskItem[]][] {
@@ -64,7 +72,9 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
   }, [reload]);
   return (
     <>
-      <PageHeading title="Tasks" description="News from GitLab and Redmine." />
+      <PageHeading title="Tasks" description="News from GitLab and Redmine.">
+        <EnableNotifications />
+      </PageHeading>
       {!sources ? (
         <EmptyState
           icon={loadError ? ServerOff : Loader}
@@ -79,7 +89,7 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
           <TabsList aria-label="Sources">
             {sources.map(({ source, unseen }) => (
               <TabsTrigger key={source} value={source}>
-                {sourceLabels[source]}
+                {taskSourceLabels[source]}
                 {unseen > 0 && (
                   <Badge variant="secondary">
                     {unseen}
@@ -97,6 +107,19 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
         </Tabs>
       )}
     </>
+  );
+}
+
+/** Shown until the user has answered: browsers ask only after a click. */
+function EnableNotifications() {
+  const [permission, setPermission] = useState(notificationPermission);
+  if (permission !== "default") return null;
+  const ask = () => void Notification.requestPermission().then(setPermission);
+  return (
+    <Button variant="outline" onClick={ask}>
+      <Bell />
+      Bật thông báo
+    </Button>
   );
 }
 
@@ -364,6 +387,8 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
   const tokenKept = source.tokenSet && address.trim().replace(/\/+$/, "") === source.url;
   const tokenMissing = redmine && !tokenKept && !token.trim();
   const unencrypted = redmine && address.trim().startsWith("http://");
+  // The service refuses a change of a source while it refetches it.
+  const refetching = tasks.refetching.has(source.source);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -381,7 +406,7 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
   return (
     <Card className="max-w-2xl shrink-0">
       <CardHeader>
-        <CardTitle>Connect {sourceLabels[source.source]}</CardTitle>
+        <CardTitle>Connect {taskSourceLabels[source.source]}</CardTitle>
         <CardDescription>
           {redmine
             ? "devops-hub only reads. The API token is kept in the macOS Keychain."
@@ -415,7 +440,7 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || refetching}
                     onClick={() => void run(tasks.removeToken, () => {})}
                   >
                     Remove
@@ -435,8 +460,13 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
             </div>
           )}
           <FormError message={error} />
+          {refetching && (
+            <p className="text-xs text-muted-foreground">
+              Đang refetch, chờ xong mới lưu hoặc xoá được.
+            </p>
+          )}
           <div className="flex gap-2">
-            <Button type="submit" disabled={busy || !address.trim() || tokenMissing}>
+            <Button type="submit" disabled={busy || refetching || !address.trim() || tokenMissing}>
               {source.enabled ? "Save" : "Enable"}
             </Button>
             {onCancel && (

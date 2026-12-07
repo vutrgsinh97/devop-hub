@@ -33,6 +33,7 @@ pub enum ItemKind {
     Status,
     Comment,
     Issue,
+    Pipeline,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

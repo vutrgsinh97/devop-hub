@@ -23,7 +23,7 @@ import type { Source } from "@/types";
 export default function App() {
   const hub = useHub();
   const { runtimes, connection, runAction } = hub;
-  const tasks = useTasks(connection === "online");
+  const tasks = useTasks(connection === "online", (tab) => navigate({ kind: "tasks", tab }));
   const workspaces = hub.workspaces ?? [];
   const loaded = hub.workspaces !== undefined;
   // The visit number remounts the workspace page, so a new navigation applies its focus.

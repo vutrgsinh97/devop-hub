@@ -1,7 +1,7 @@
 //! The places news comes from: their saved settings, which hold no secrets, and what a
 //! refetch of one returns.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -105,10 +105,16 @@ pub struct SourceConfigs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MrSnapshot {
-    pub state: String,
-    pub draft: bool,
-    pub detailed_merge_status: Option<String>,
     pub user_notes_count: u64,
+    /// The head pipeline; `None` until one was read.
+    #[serde(default)]
+    pub pipeline: Option<PipelineSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSnapshot {
+    pub id: u64,
+    pub status: String,
 }
 
 /// What a source remembers between refetches besides the time. Only GitLab needs it.
@@ -116,8 +122,6 @@ pub struct MrSnapshot {
 #[serde(rename_all = "camelCase", default)]
 pub struct Snapshots {
     pub merge_requests: BTreeMap<u64, MrSnapshot>,
-    /// Merge requests whose review request was already reported.
-    pub review_ids: BTreeSet<u64>,
 }
 
 #[derive(Debug)]
@@ -138,7 +142,8 @@ pub struct Fetched {
 }
 
 /// Something that can be asked for what is new. Blocks until done; either everything is
-/// returned or an error, never a part.
+/// returned or an error, never a part. The exception: GitLab leaves out a pipeline it
+/// cannot read.
 pub trait Source {
     fn refetch(&self, since: u64, snapshots: &Snapshots) -> Result<Fetched>;
 }

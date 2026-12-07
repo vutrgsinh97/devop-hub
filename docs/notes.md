@@ -54,8 +54,8 @@
 - Seen only marks read (row not bold, count drops); seen rows stay listed and are deleted 30 days later.
   Hide is a separate button per card (MR or issue): it marks the card seen and hides it; the card comes
   back when a new row (or, for Redmine, a new note) arrives. "Show hidden" lists hidden cards with Unhide.
-- GitLab through the logged-in glab CLI: review requests, new comments on my MRs (not my own, not system
-  notes), MR changes of state, draft or merge status.
+- GitLab through the logged-in glab CLI: new comments on my MRs (not my own, not system notes) and the
+  pipeline status of my open MRs (head pipeline passed, failed or canceled) (user, 2026-12-07).
 - Redmine through an API token kept in the macOS Keychain: issues I am assigned to, wrote or watch:
   new issues (not ones I created), status changes (not my own changes), and an older issue newly
   assigned to me ("Assigned to you"). Comments are not listed as rows: a card shows "N note mới" and
@@ -70,8 +70,13 @@
 - Cards already listed get their issue info by a batched read (backfill); older notes count as read.
 - "Copy for agent" (cards and Redmine drawer) copies a short prompt (title, link, what is new) to the
   clipboard for the user to paste; it gives agents no access (user, 2026-12-07); marks nothing seen (default, accepted with the plan).
-- Known limits: devops-hub only reads (nothing is written to GitLab or Redmine); pipelines and approvals
-  are not tracked; Redmine @mentions are not covered; no timer and no notifications outside the page.
+- Auto refetch (user, 2026-12-07): only while the page is open, a source is refetched when its last
+  refetch is 10 minutes old, and news found that way are shown as a macOS notification (allowed with
+  "Bật thông báo" on the Tasks page). The Refetch button does not notify. After a failed automatic
+  refetch, that source is tried again automatically only 10 minutes later (user, 2026-12-07).
+- Known limits: devops-hub only reads (nothing is written to GitLab or Redmine); approvals
+  are not tracked; Redmine @mentions are not covered; nothing is refetched or notified with the page
+  closed. No notification for more notes on an unread Redmine issue, or maybe if marked seen mid-refetch.
 
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.

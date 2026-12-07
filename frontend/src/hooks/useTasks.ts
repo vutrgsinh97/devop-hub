@@ -1,12 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api/client";
+import { showNotification } from "@/notifications";
 import type { TaskSource, TaskSourceName } from "@/types";
+
+export const taskSourceLabels: Record<TaskSourceName, string> = {
+  gitlab: "GitLab",
+  redmine: "Redmine",
+};
+
+const REFETCH_AFTER_MS = 10 * 60_000;
+const CHECK_EVERY_MS = 60_000;
+
+function isDue({ source, enabled, tokenSet, lastRefetchAt }: TaskSource): boolean {
+  if (!enabled || (source === "redmine" && !tokenSet)) return false;
+  return lastRefetchAt === undefined || Date.now() - lastRefetchAt >= REFETCH_AFTER_MS;
+}
+
+/** What started an action on a source. */
+type Trigger = "action" | "refetch" | "autoRefetch";
 
 /**
  * The sources of the Tasks menu and what can be done with them. Used once for the whole app,
- * so the sidebar count and a running refetch survive page changes. No polling, no events.
+ * so the sidebar count and a running refetch survive page changes. While the page is open a
+ * timer refetches the sources that are due and notifies about news. No events from the service.
  */
-export function useTasks(online: boolean) {
+export function useTasks(online: boolean, onOpenSource: (source: TaskSourceName) => void) {
   const [sources, setSources] = useState<TaskSource[]>();
   const [loadError, setLoadError] = useState<string>();
   const [refetching, setRefetching] = useState<ReadonlySet<TaskSourceName>>(new Set());
@@ -15,15 +33,23 @@ export function useTasks(online: boolean) {
   /** Counts up when item lists should be loaded again. */
   const [revision, setRevision] = useState(0);
   const latestLoad = useRef(0);
+  /** Like `refetching`, but current at once: the timer must not start a second refetch. */
+  const running = useRef(new Set<TaskSourceName>());
+  /** Sources whose entry in `errors` came from a refetch. */
+  const refetchErrors = useRef(new Set<TaskSourceName>());
+  /** When the last automatic refetch of a source failed. */
+  const autoFailedAt = useRef(new Map<TaskSourceName, number>());
 
+  /** Returns what it read, also when a later load has taken over. */
   const reload = useCallback(async () => {
     const id = (latestLoad.current += 1);
     setRevision((current) => current + 1);
     try {
       const loaded = await api.listTaskSources();
-      if (id !== latestLoad.current) return;
+      if (id !== latestLoad.current) return loaded;
       setSources(loaded);
       setLoadError(undefined);
+      return loaded;
     } catch (error) {
       if (id === latestLoad.current) setLoadError(api.errorMessage(error));
     }
@@ -42,30 +68,90 @@ export function useTasks(online: boolean) {
 
   /** Runs an action of a source page; a failure is shown there. */
   const act = useCallback(
-    async (source: TaskSourceName, run: () => Promise<unknown>) => {
-      setErrors((current) => ({ ...current, [source]: undefined }));
+    async (source: TaskSourceName, run: () => Promise<unknown>, trigger: Trigger = "action") => {
+      const clearError = () => setErrors((current) => ({ ...current, [source]: undefined }));
+      // The user did not ask for an automatic refetch: it must not remove what they have to read.
+      if (trigger !== "autoRefetch") clearError();
       try {
         await run();
+        if (trigger === "autoRefetch" && refetchErrors.current.has(source)) clearError();
       } catch (error) {
+        if (trigger === "action") refetchErrors.current.delete(source);
+        else refetchErrors.current.add(source);
         setErrors((current) => ({ ...current, [source]: api.errorMessage(error) }));
       }
-      await reload();
+      return reload();
     },
     [reload],
   );
 
+  /** `newItems` is missing when the refetch failed. */
   const refetch = useCallback(
-    async (source: TaskSourceName) => {
+    async (source: TaskSourceName, trigger: "refetch" | "autoRefetch" = "refetch") => {
+      running.current.add(source);
       setRefetching((current) => new Set(current).add(source));
-      await act(source, () => api.refetchTaskSource(source));
+      let newItems: number | undefined;
+      const run = async () => {
+        ({ newItems } = await api.refetchTaskSource(source));
+      };
+      const loaded = await act(source, run, trigger);
+      running.current.delete(source);
       setRefetching((current) => {
         const next = new Set(current);
         next.delete(source);
         return next;
       });
+      return { newItems, unseen: loaded?.find((item) => item.source === source)?.unseen };
     },
     [act],
   );
+
+  /** A refetch the user did not ask for, so its news are notified. */
+  const autoRefetch = useCallback(
+    async (before: TaskSource, open: () => void) => {
+      const { source } = before;
+      const { newItems, unseen } = await refetch(source, "autoRefetch");
+      if (newItems === undefined) {
+        autoFailedAt.current.set(source, Date.now());
+        return;
+      }
+      // A new Redmine note is not an item: only the unseen count shows it.
+      const risen = source === "redmine" && unseen !== undefined ? unseen - before.unseen : 0;
+      const count = Math.max(newItems, risen);
+      if (count > 0) showNotification(`${taskSourceLabels[source]}: ${count} tin mới`, open);
+    },
+    [refetch],
+  );
+
+  // What the timer calls, so that a new render does not restart it.
+  const openSource = useRef(onOpenSource);
+  useEffect(() => {
+    openSource.current = onOpenSource;
+  });
+
+  const loaded = sources !== undefined;
+  useEffect(() => {
+    if (!loaded) return;
+    const check = async () => {
+      // Read fresh: another tab may have refetched, which moves both the due time and `unseen`.
+      let current: TaskSource[];
+      try {
+        current = await api.listTaskSources();
+      } catch {
+        return; // The next tick tries again.
+      }
+      for (const item of current) {
+        const failedAt = autoFailedAt.current.get(item.source);
+        if (failedAt !== undefined && Date.now() - failedAt < REFETCH_AFTER_MS) continue;
+        if (running.current.has(item.source) || !isDue(item)) continue;
+        void autoRefetch(item, () => openSource.current(item.source));
+      }
+    };
+    // At once too: the page may be opened long after the last refetch.
+    void check();
+    const timer = window.setInterval(check, CHECK_EVERY_MS);
+    return () => window.clearInterval(timer);
+  }, [loaded, autoRefetch]);
 
   const markSeen = useCallback(
     (source: TaskSourceName, ids: string[]) => act(source, () => api.markTaskItemsSeen(ids)),

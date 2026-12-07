@@ -31,7 +31,8 @@ while [ -f "$dir/hold" ]; do sleep 0.05; done
 for path; do :; done
 case "$path" in
   user) echo '{"username": "me", "name": "Me"}' ;;
-  *scope=reviews_for_me*) cat "$dir/reviews.json" ;;
+  *scope=created_by_me\&state=opened*) cat "$dir/open.json" ;;
+  projects/1/merge_requests/20) cat "$dir/mr.json" ;;
   *) echo '[]' ;;
 esac
 "#;
@@ -87,12 +88,16 @@ impl Daemon {
         let glab = dir.path().join("glab");
         fs::write(&glab, GLAB).unwrap();
         fs::set_permissions(&glab, fs::Permissions::from_mode(0o755)).unwrap();
-        let review = json!([{
+        let open = json!([{
             "id": 2, "iid": 20, "project_id": 1, "title": "Add login", "state": "opened",
             "updated_at": "2030-01-02T03:04:05Z",
             "web_url": "https://gitlab.test/g/p/-/merge_requests/20",
         }]);
-        fs::write(dir.path().join("reviews.json"), review.to_string()).unwrap();
+        fs::write(dir.path().join("open.json"), open.to_string()).unwrap();
+        let detail = json!({"head_pipeline": {
+            "id": 7, "status": "failed", "finished_at": "2030-01-02T03:04:05Z",
+        }});
+        fs::write(dir.path().join("mr.json"), detail.to_string()).unwrap();
 
         let secrets = Arc::new(MemorySecrets::default());
         let app = App::open(Options {
@@ -191,10 +196,11 @@ async fn gitlab_news_stay_until_seen_and_a_failed_refetch_keeps_the_cursor() {
     );
 
     let items = daemon.get("/items?source=gitlab&seen=false").await;
-    assert_eq!(items[0]["id"], "gitlab:review:gitlab.test:2");
-    assert_eq!(items[0]["reason"], "Review requested");
+    let id = "gitlab:pipeline:gitlab.test:2:7:failed:2030-01-02T03:04:05Z";
+    assert_eq!(items[0]["id"], id);
+    assert_eq!(items[0]["reason"], "Pipeline failed");
     assert_eq!(daemon.get("/items?source=redmine").await, json!([]));
-    let body = json!({"ids": ["gitlab:review:gitlab.test:2"]});
+    let body = json!({"ids": [id]});
     let (status, _) = daemon.call(Method::POST, "/items/seen", Some(body)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(daemon.get("/items?seen=false").await, json!([]));

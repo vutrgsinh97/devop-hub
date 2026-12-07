@@ -28,14 +28,11 @@ fn item(id: &str, source: SourceKind, occurred_at: u64) -> TaskItem {
 
 fn fetched(items: Vec<TaskItem>) -> Fetched {
     let mut snapshots = Snapshots::default();
-    snapshots.review_ids.insert(7);
     snapshots.merge_requests.insert(
         7,
         MrSnapshot {
-            state: "opened".to_owned(),
-            draft: false,
-            detailed_merge_status: None,
             user_notes_count: 2,
+            pipeline: None,
         },
     );
     Fetched {

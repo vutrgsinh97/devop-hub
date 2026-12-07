@@ -6,6 +6,7 @@ import {
   FilePlus,
   MessageSquare,
   type LucideIcon,
+  Workflow,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { timeAgo } from "@/taskTime";
@@ -16,6 +17,7 @@ const kindIcons: Record<TaskItem["kind"], LucideIcon> = {
   status: CircleDot,
   comment: MessageSquare,
   issue: FilePlus,
+  pipeline: Workflow,
 };
 
 export function TaskItemRow({ item, onSeen }: { item: TaskItem; onSeen: () => void }) {
