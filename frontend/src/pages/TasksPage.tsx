@@ -20,6 +20,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -114,6 +122,8 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
   const [showHidden, setShowHidden] = useState(false);
   /** Redmine only: filters the saved cards while typed. */
   const [search, setSearch] = useState("");
+  /** Redmine only: keeps the saved cards with these statuses; empty means all. */
+  const [statuses, setStatuses] = useState<string[]>([]);
   /** What Redmine itself was last asked; `run` makes the same text ask again. */
   const [asked, setAsked] = useState<{ query: string; run: number }>();
   const switchId = useId();
@@ -158,19 +168,27 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-3">
               {name === "redmine" && (
-                <form role="search" onSubmit={searchRedmine} className="flex items-center gap-2">
-                  <Input
-                    type="search"
-                    aria-label="Search tickets"
-                    placeholder="Title or #number"
-                    className="w-56"
-                    value={search}
-                    onChange={(event) => changeSearch(event.target.value)}
+                <>
+                  <form role="search" onSubmit={searchRedmine} className="flex items-center gap-2">
+                    <Input
+                      type="search"
+                      aria-label="Search tickets"
+                      placeholder="Title or #number"
+                      className="w-56"
+                      value={search}
+                      onChange={(event) => changeSearch(event.target.value)}
+                    />
+                    <Button type="submit" variant="outline" disabled={!search.trim()}>
+                      Search Redmine
+                    </Button>
+                  </form>
+                  <StatusFilter
+                    includeHidden={showHidden}
+                    statuses={statuses}
+                    onChange={setStatuses}
+                    tasks={tasks}
                   />
-                  <Button type="submit" variant="outline" disabled={!search.trim()}>
-                    Search Redmine
-                  </Button>
-                </form>
+                </>
               )}
               <div className="flex items-center gap-2">
                 <Switch id={switchId} checked={showHidden} onCheckedChange={setShowHidden} />
@@ -196,6 +214,7 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
               server={source.url}
               includeHidden={showHidden}
               search={search}
+              statuses={statuses}
               asked={asked}
               tasks={tasks}
             />
@@ -205,6 +224,51 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
         </>
       )}
     </>
+  );
+}
+
+function statusLabel(statuses: string[]): string {
+  if (statuses.length === 0) return "Status: All";
+  if (statuses.length <= 2) return `Status: ${statuses.join(", ")}`;
+  return `Status: ${statuses.length} selected`;
+}
+
+interface StatusFilterProps {
+  includeHidden: boolean;
+  statuses: string[];
+  onChange: (statuses: string[]) => void;
+  tasks: Tasks;
+}
+
+/** Offers the statuses of the loaded cards; a selected one stays listed even when no card has it now. */
+function StatusFilter({ includeHidden, statuses, onChange, tasks }: StatusFilterProps) {
+  const { data: issues } = useRedmineIssues(includeHidden, tasks.revision);
+  const known = issues?.flatMap((issue) => (issue.status ? [issue.status] : [])) ?? [];
+  const options = [...new Set([...known, ...statuses])].sort((a, b) => a.localeCompare(b));
+
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline">{statusLabel(statuses)}</Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => onChange([])}>All</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {options.map((status) => (
+          <DropdownMenuCheckboxItem
+            key={status}
+            checked={statuses.includes(status)}
+            // Keeps the menu open, so that several statuses can be picked.
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(checked) =>
+              onChange(checked ? [...statuses, status] : statuses.filter((s) => s !== status))
+            }
+          >
+            {status}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -280,6 +344,7 @@ interface IssueListProps {
   server: string | undefined;
   includeHidden: boolean;
   search: string;
+  statuses: string[];
   asked: { query: string; run: number } | undefined;
   tasks: Tasks;
 }
@@ -290,7 +355,7 @@ interface OpenIssue {
   found?: RedmineIssueInfo;
 }
 
-function IssueList({ server, includeHidden, search, asked, tasks }: IssueListProps) {
+function IssueList({ server, includeHidden, search, statuses, asked, tasks }: IssueListProps) {
   const { data: issues, error } = useRedmineIssues(includeHidden, tasks.revision);
   // A search result may be a hidden card, which is saved too.
   const { data: allIssues } = useRedmineIssues(true, tasks.revision);
@@ -322,9 +387,13 @@ function IssueList({ server, includeHidden, search, asked, tasks }: IssueListPro
   function list() {
     if (error) return <ErrorBanner message={error} />;
     if (!issues) return <p className="text-sm text-muted-foreground">Loading…</p>;
-    const matching = issues.filter((issue) => matchesSearch(issue, search));
+    const matching = issues.filter(
+      (issue) =>
+        matchesSearch(issue, search) &&
+        (statuses.length === 0 || (issue.status !== undefined && statuses.includes(issue.status))),
+    );
     if (matching.length === 0) {
-      if (!search.trim()) return <NothingNew />;
+      if (!search.trim() && statuses.length === 0) return <NothingNew />;
       return <p className="text-sm text-muted-foreground">No matching tickets</p>;
     }
     return matching.map((issue) => (
