@@ -1,4 +1,5 @@
 import { OFFLINE_MESSAGE } from "@/appInfo";
+import { toEntries, toEnv } from "@/env";
 import { absoluteCwd, relativeCwd } from "@/sources";
 import type {
   EditedService,
@@ -128,7 +129,7 @@ function sourcePath(workspaceId: string, sourceId: string): string {
   return `${workspacePath(workspaceId)}/sources/${encodeURIComponent(sourceId)}`;
 }
 
-/** A service that is already saved keeps its id and what the forms do not edit. */
+/** A service that is already saved keeps its id. */
 function toService(
   root: string,
   draft: ServiceDraft,
@@ -140,7 +141,26 @@ function toService(
     cwd: absoluteCwd(root, draft.cwd),
     run: draft.run.trim(),
     build: draft.build.trim() || undefined,
+    env: toEnv(draft.env),
   };
+}
+
+/** Replaces the plain shared values; secrets are saved one by one. */
+export function saveSharedEnv(workspaceId: string, env: Record<string, string>): Promise<Workspace> {
+  return request("PUT", `${workspacePath(workspaceId)}/env`, { env });
+}
+
+function secretPath(workspaceId: string, key: string): string {
+  return `${workspacePath(workspaceId)}/secrets/${encodeURIComponent(key)}`;
+}
+
+/** Kept in the macOS Keychain; the value is never sent back. */
+export function saveSecret(workspaceId: string, key: string, value: string): Promise<Workspace> {
+  return request("PUT", secretPath(workspaceId, key), { value });
+}
+
+export function removeSecret(workspaceId: string, key: string): Promise<void> {
+  return request("DELETE", secretPath(workspaceId, key));
 }
 
 export function renameWorkspace(workspaceId: string, name: string): Promise<Workspace> {
@@ -186,6 +206,7 @@ export async function scan(path: string): Promise<ServiceDraft[]> {
     cwd: relativeCwd(path, service.cwd),
     run: service.run ?? "",
     build: service.build ?? "",
+    env: toEntries(service.env),
   }));
 }
 

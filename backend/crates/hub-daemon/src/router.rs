@@ -6,7 +6,9 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::ApiError;
 use crate::info::Info;
-use crate::{App, events, folders, git, host, info, notifications, services, tasks, workspaces};
+use crate::{
+    App, events, folders, git, host, info, notifications, services, shared_env, tasks, workspaces,
+};
 
 /// `port` is the one the router is served on.
 pub(crate) fn build(app: App, port: u16) -> Router {
@@ -21,6 +23,11 @@ pub(crate) fn build(app: App, port: u16) -> Router {
         .route(
             "/workspaces/{id}/sources/{source_id}",
             put(workspaces::update_source).delete(workspaces::remove_source),
+        )
+        .route("/workspaces/{id}/env", put(shared_env::set_env))
+        .route(
+            "/workspaces/{id}/secrets/{key}",
+            put(shared_env::set_secret).delete(shared_env::remove_secret),
         )
         .route("/workspaces/{id}/stop", post(services::stop_workspace))
         .route("/workspaces/{id}/git", get(git::statuses))

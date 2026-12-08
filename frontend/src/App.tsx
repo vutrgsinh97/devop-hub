@@ -200,6 +200,7 @@ export default function App() {
           removeWorkspace,
           updateServices: hub.updateServices,
           removeSource: hub.removeSource,
+          saveSharedEnv: hub.saveSharedEnv,
         }}
         onClose={() => setManaging(undefined)}
       />

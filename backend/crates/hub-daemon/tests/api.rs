@@ -2,14 +2,17 @@
 //! processes from `backend/tests/fixtures`. Everything a test starts is killed again,
 //! also when it fails.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
+use hub_core::{SecretError, SecretStore};
 use hub_daemon::{App, Options, TaskOptions, serve};
-use hub_tasks::{Glab, SecretStore};
+use hub_tasks::Glab;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use reqwest::header::{ACCESS_CONTROL_ALLOW_ORIGIN, HOST, ORIGIN};
@@ -23,19 +26,60 @@ use tokio::time::{sleep, timeout};
 
 const PATIENCE: Duration = Duration::from_secs(15);
 
-/// These tests never use the Tasks menu; this keeps them away from the Keychain anyway.
-struct NoSecrets;
+/// Secrets in memory, so that no test touches the Keychain.
+#[derive(Default)]
+struct MemorySecrets {
+    saved: Mutex<BTreeMap<String, String>>,
+    /// Makes every use fail, as a refused Keychain prompt does.
+    refused: AtomicBool,
+    /// Makes the next delete wait for an answer, as an open Keychain prompt does.
+    prompt: Mutex<Option<mpsc::Receiver<()>>>,
+    prompting: AtomicBool,
+}
 
-impl SecretStore for NoSecrets {
-    fn get(&self, _: &str) -> hub_tasks::Result<Option<String>> {
-        Ok(None)
+impl MemorySecrets {
+    fn saved(&self) -> BTreeMap<String, String> {
+        self.saved.lock().unwrap().clone()
     }
 
-    fn set(&self, _: &str, _: &str) -> hub_tasks::Result<()> {
+    fn refuse(&self, refused: bool) {
+        self.refused.store(refused, Ordering::SeqCst);
+    }
+
+    /// The next delete waits until the returned sender is used or dropped.
+    fn prompt_on_delete(&self) -> mpsc::Sender<()> {
+        let (answer, answered) = mpsc::channel();
+        self.prompting.store(false, Ordering::SeqCst);
+        *self.prompt.lock().unwrap() = Some(answered);
+        answer
+    }
+
+    fn open(&self) -> Result<MutexGuard<'_, BTreeMap<String, String>>, SecretError> {
+        if self.refused.load(Ordering::SeqCst) {
+            return Err(SecretError("access denied".to_owned()));
+        }
+        Ok(self.saved.lock().unwrap())
+    }
+}
+
+impl SecretStore for MemorySecrets {
+    fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.open()?.get(account).cloned())
+    }
+
+    fn set(&self, account: &str, secret: &str) -> Result<(), SecretError> {
+        self.open()?.insert(account.to_owned(), secret.to_owned());
         Ok(())
     }
 
-    fn delete(&self, _: &str) -> hub_tasks::Result<()> {
+    fn delete(&self, account: &str) -> Result<(), SecretError> {
+        let prompt = self.prompt.lock().unwrap().take();
+        if let Some(answered) = prompt {
+            self.prompting.store(true, Ordering::SeqCst);
+            // A dropped sender answers too, so a failed test does not hang.
+            let _ = answered.recv();
+        }
+        self.open()?.remove(account);
         Ok(())
     }
 }
@@ -43,12 +87,14 @@ impl SecretStore for NoSecrets {
 /// A temporary home, data and UI folder. Dropping it kills what was started in it.
 struct Sandbox {
     dir: TempDir,
+    secrets: Arc<MemorySecrets>,
 }
 
 impl Sandbox {
     fn new() -> Self {
         let sandbox = Self {
             dir: tempfile::tempdir().unwrap(),
+            secrets: Arc::default(),
         };
         fs::create_dir(sandbox.root().join("home")).unwrap();
         sandbox
@@ -105,7 +151,7 @@ impl Sandbox {
             git_timeouts,
             tasks: TaskOptions {
                 glab: Glab::new("/nonexistent/glab", Duration::from_secs(1)),
-                secrets: Arc::new(NoSecrets),
+                secrets: self.secrets.clone(),
                 redmine_timeout: Duration::from_secs(1),
             },
             data_dir: self.root().join("data"),
@@ -1365,6 +1411,343 @@ async fn exits_and_failed_builds_are_notified_and_kept_but_a_stop_is_not() {
     let daemon = sandbox.start().await;
     let (_, reloaded) = daemon.get("/api/notifications").await;
     assert_eq!(reloaded, read);
+    daemon.shut_down().await;
+}
+
+const SECRET: &str = "hush-7f3a";
+
+/// The saved workspace, as the listing shows it.
+async fn listed(daemon: &Daemon) -> Value {
+    let (status, workspaces) = daemon.get("/api/workspaces").await;
+    assert_eq!(status, StatusCode::OK, "{workspaces}");
+    workspaces[0].clone()
+}
+
+async fn put(daemon: &Daemon, path: &str, body: Value) -> (StatusCode, Value) {
+    daemon.call(Method::PUT, path, Some(body)).await
+}
+
+async fn log_of(daemon: &Daemon, service: &str) -> Vec<String> {
+    let (_, log) = daemon.get(&format!("/api/services/{service}/logs")).await;
+    let lines = log["lines"].as_array().unwrap();
+    lines.iter().map(text).collect()
+}
+
+async fn wait_for_lines(daemon: &Daemon, service: &str, line: &str, count: usize) {
+    let start = Instant::now();
+    loop {
+        let lines = log_of(daemon, service).await;
+        if lines.iter().filter(|found| *found == line).count() >= count {
+            return;
+        }
+        assert!(start.elapsed() < PATIENCE, "no {line:?} in {lines:?}");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn shared_env_and_secrets_are_saved_without_ever_answering_a_value() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let workspace = daemon.workspace().await;
+    let base = format!("/api/workspaces/{workspace}");
+    let account = format!("env:{workspace}:GATEWAY_SECRET");
+
+    let (status, view) = put(&daemon, &format!("{base}/env"), json!({"env": {"A": "1"}})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["sharedEnv"], json!({"A": "1"}));
+    assert_eq!(view["secretEnvKeys"], json!([]));
+
+    let secret = format!("{base}/secrets/GATEWAY_SECRET");
+    let (status, view) = put(&daemon, &secret, json!({"value": SECRET})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["secretEnvKeys"], json!(["GATEWAY_SECRET"]));
+    assert!(!view.to_string().contains(SECRET), "{view}");
+    assert_eq!(sandbox.secrets.saved()[&account], SECRET);
+
+    assert!(!listed(&daemon).await.to_string().contains(SECRET));
+    let saved = fs::read_to_string(sandbox.root().join("data/workspaces.json")).unwrap();
+    assert!(saved.contains("GATEWAY_SECRET"), "{saved}");
+    assert!(!saved.contains(SECRET), "{saved}");
+
+    // A body that cannot be read is not repeated back.
+    for body in [
+        json!({"value": 90817263}),
+        json!({"valu": SECRET}),
+        json!(SECRET),
+    ] {
+        let (status, error) = put(&daemon, &secret, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["message"], "expected {\"value\": text}");
+    }
+    let (status, error) = put(&daemon, &secret, json!({"value": ""})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    // One name is a plain value or a secret, never both.
+    for (path, body) in [
+        (format!("{base}/secrets/A"), json!({"value": SECRET})),
+        (format!("{base}/secrets/not-a-name"), json!({"value": "x"})),
+        (
+            format!("{base}/env"),
+            json!({"env": {"GATEWAY_SECRET": "x"}}),
+        ),
+        (format!("{base}/env"), json!({"env": {"1A": "x"}})),
+    ] {
+        let (status, error) = put(&daemon, &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {error}");
+        assert!(!error.to_string().contains(SECRET), "{error}");
+    }
+    assert_eq!(sandbox.secrets.saved().len(), 1);
+
+    // A store that refuses leaves no name behind, and keeps the one it cannot delete.
+    sandbox.secrets.refuse(true);
+    let (status, error) = put(
+        &daemon,
+        &format!("{base}/secrets/OTHER"),
+        json!({"value": SECRET}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert!(!error.to_string().contains(SECRET), "{error}");
+    let (status, error) = daemon.delete(&secret).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert_eq!(
+        listed(&daemon).await["secretEnvKeys"],
+        json!(["GATEWAY_SECRET"])
+    );
+    sandbox.secrets.refuse(false);
+
+    let (status, _) = daemon.delete(&secret).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(sandbox.secrets.saved(), BTreeMap::new());
+    assert_eq!(listed(&daemon).await["secretEnvKeys"], json!([]));
+    assert_eq!(listed(&daemon).await["sharedEnv"], json!({"A": "1"}));
+
+    let (status, _) = put(&daemon, "/api/workspaces/nope/env", json!({"env": {}})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = daemon.delete("/api/workspaces/nope/secrets/A").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn services_start_with_the_shared_env_and_their_own_values_win() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("api");
+    let workspace = daemon.workspace().await;
+    let base = format!("/api/workspaces/{workspace}");
+    // The tests run with CARGO_PKG_NAME and CARGO_PKG_VERSION set, as the daemon's own
+    // environment.
+    let print =
+        r#"print -r -- "$ONLY_SHARED $ONLY_SECRET $BOTH $OWN $CARGO_PKG_NAME $CARGO_PKG_VERSION""#;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([{
+                "name": "api",
+                "cwd": source,
+                "run": format!("{print}; exec sleep 30"),
+                "build": print,
+                "env": {"BOTH": "service", "OWN": "service"},
+            }]),
+        )
+        .await;
+    let id = &services[0];
+    let shared = json!({"env": {
+        "ONLY_SHARED": "shared",
+        "OWN": "shared",
+        "CARGO_PKG_NAME": "shared",
+    }});
+    let (status, view) = put(&daemon, &format!("{base}/env"), shared).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    for key in ["ONLY_SECRET", "BOTH"] {
+        let path = format!("{base}/secrets/{key}");
+        let (status, view) = put(&daemon, &path, json!({"value": "secret"})).await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+    }
+
+    let expected = format!(
+        "shared secret service service shared {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let (status, runtime) = daemon.action(id, "build").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    wait_for_lines(&daemon, id, &expected, 1).await;
+    daemon.wait_for_status(id, "stopped").await;
+
+    let (status, runtime) = daemon.action(id, "run").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    wait_for_lines(&daemon, id, &expected, 2).await;
+
+    // Secrets are read when the action is asked for, not when the service first ran.
+    let path = format!("{base}/secrets/ONLY_SECRET");
+    put(&daemon, &path, json!({"value": "changed"})).await;
+    let changed = expected.replacen("secret", "changed", 1);
+    let (status, runtime) = daemon.action(id, "restart").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    wait_for_lines(&daemon, id, &changed, 1).await;
+    daemon.wait_for_status(id, "running").await;
+    let (status, runtime) = daemon.action(id, "build-restart").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    // Once from the build and once from the new process.
+    wait_for_lines(&daemon, id, &changed, 3).await;
+    daemon.wait_for_status(id, "running").await;
+
+    // The service's own env is still only its own.
+    assert_eq!(
+        listed(&daemon).await["sources"][0]["services"][0]["env"],
+        json!({"BOTH": "service", "OWN": "service"})
+    );
+    let state = fs::read_to_string(sandbox.root().join("data/state.json")).unwrap();
+    assert!(!state.contains("changed"), "{state}");
+
+    daemon.action(id, "stop").await;
+    daemon.wait_for_status(id, "stopped").await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn nothing_starts_without_every_shared_secret() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("api");
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([{"name": "api", "cwd": source, "run": "sleep 30", "build": "echo built"}]),
+        )
+        .await;
+    let id = &services[0];
+    let path = format!("/api/workspaces/{workspace}/secrets/GATEWAY_SECRET");
+    put(&daemon, &path, json!({"value": SECRET})).await;
+    let refused = |status: StatusCode, error: Value| {
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(
+            error["message"],
+            "cannot read the shared secret GATEWAY_SECRET; save it again in the shared env of the workspace"
+        );
+    };
+
+    // Missing from the store.
+    sandbox.secrets.saved.lock().unwrap().clear();
+    for action in ["run", "build", "build-restart"] {
+        let (status, error) = daemon.action(id, action).await;
+        refused(status, error);
+    }
+    // The store refusing is no different.
+    put(&daemon, &path, json!({"value": SECRET})).await;
+    sandbox.secrets.refuse(true);
+    let (status, error) = daemon.action(id, "run").await;
+    refused(status, error);
+    assert_eq!(log_of(&daemon, id).await, Vec::<String>::new());
+
+    sandbox.secrets.refuse(false);
+    daemon.action(id, "run").await;
+    daemon.wait_for_status(id, "running").await;
+    let (_, before) = daemon.get("/api/runtime").await;
+    sandbox.secrets.refuse(true);
+    let (status, error) = daemon.action(id, "restart").await;
+    refused(status, error);
+    let (_, after) = daemon.get("/api/runtime").await;
+    assert_eq!(after[id]["pid"], before[id]["pid"]);
+
+    // Stopping needs no secret.
+    let (status, runtime) = daemon.action(id, "stop").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    daemon.wait_for_status(id, "stopped").await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn removing_a_workspace_removes_its_secrets() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let workspace = daemon.workspace().await;
+    let other = daemon.workspace().await;
+    for (id, key) in [(&workspace, "A"), (&workspace, "B"), (&other, "A")] {
+        let path = format!("/api/workspaces/{id}/secrets/{key}");
+        let (status, view) = put(&daemon, &path, json!({"value": SECRET})).await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+    }
+
+    sandbox.secrets.refuse(true);
+    let path = format!("/api/workspaces/{workspace}");
+    let (status, error) = daemon.delete(&path).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert_eq!(listed(&daemon).await["secretEnvKeys"], json!(["A", "B"]));
+
+    sandbox.secrets.refuse(false);
+    let (status, _) = daemon.delete(&path).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        sandbox.secrets.saved().keys().collect::<Vec<_>>(),
+        [&format!("env:{other}:A")]
+    );
+    assert_eq!(listed(&daemon).await["id"], json!(other));
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn nothing_starts_while_its_workspace_is_being_removed() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("api");
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([{"name": "api", "cwd": source, "run": "sleep 30", "build": "echo built"}]),
+        )
+        .await;
+    let id = &services[0];
+    let path = format!("/api/workspaces/{workspace}");
+    let secret = format!("{path}/secrets/GATEWAY_SECRET");
+    put(&daemon, &secret, json!({"value": SECRET})).await;
+
+    // The removal waits on the Keychain, and then is refused.
+    let answer = sandbox.secrets.prompt_on_delete();
+    let (removal, ()) = tokio::join!(daemon.delete(&path), async {
+        wait_until(|| sandbox.secrets.prompting.load(Ordering::SeqCst)).await;
+        for action in ["run", "restart", "build", "build-restart"] {
+            let (status, error) = daemon.action(id, action).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{action}: {error}");
+            assert_eq!(
+                error["message"],
+                "the workspace is being removed; nothing of it can be started or built"
+            );
+        }
+        sandbox.secrets.refuse(true);
+        answer.send(()).unwrap();
+    });
+    assert_eq!(removal.0, StatusCode::INTERNAL_SERVER_ERROR, "{removal:?}");
+    assert!(!removal.1.to_string().contains(SECRET), "{removal:?}");
+    assert_eq!(log_of(&daemon, id).await, Vec::<String>::new());
+
+    // A removal that failed holds nothing back.
+    sandbox.secrets.refuse(false);
+    let (status, runtime) = daemon.action(id, "run").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{runtime}");
+    daemon.wait_for_status(id, "running").await;
+    daemon.action(id, "stop").await;
+    daemon.wait_for_status(id, "stopped").await;
+
+    // A Run during the wait no longer keeps a workspace whose secrets are gone.
+    let answer = sandbox.secrets.prompt_on_delete();
+    let (removal, ()) = tokio::join!(daemon.delete(&path), async {
+        wait_until(|| sandbox.secrets.prompting.load(Ordering::SeqCst)).await;
+        let (status, error) = daemon.action(id, "run").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        answer.send(()).unwrap();
+    });
+    assert_eq!(removal.0, StatusCode::NO_CONTENT, "{removal:?}");
+    assert_eq!(sandbox.secrets.saved(), BTreeMap::new());
+    let (_, workspaces) = daemon.get("/api/workspaces").await;
+    assert_eq!(workspaces, json!([]));
     daemon.shut_down().await;
 }
 

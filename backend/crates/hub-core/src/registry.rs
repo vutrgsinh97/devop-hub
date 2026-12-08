@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -5,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::{new_id, write_atomically};
-use crate::validate::{check_workspace_name, validate_source};
-use crate::{Error, Result, Source, Workspace};
+use crate::validate::{check_env_key, check_workspace_name, validate_source};
+use crate::{Error, Result, Source, ValidationError, Workspace};
 
 pub const WORKSPACES_FILE: &str = "workspaces.json";
 const FORMAT_VERSION: u32 = 1;
@@ -59,7 +60,7 @@ impl Registry {
         let workspace = Workspace {
             id: new_id("ws"),
             name,
-            sources: Vec::new(),
+            ..Workspace::default()
         };
 
         let mut workspaces = self.workspaces.clone();
@@ -79,6 +80,50 @@ impl Registry {
         let renamed = workspaces[index].clone();
         self.commit(workspaces)?;
         Ok(renamed)
+    }
+
+    /// Replaces the shared environment values of a workspace.
+    pub fn set_shared_env(&mut self, id: &str, env: BTreeMap<String, String>) -> Result<Workspace> {
+        let index = self.index_of(id)?;
+        for key in env.keys() {
+            check_env_key(key)?;
+            if self.workspaces[index].secret_env_keys.contains(key) {
+                return Err(ValidationError::EnvKeyAlsoSecret(key.clone()).into());
+            }
+        }
+
+        let mut workspaces = self.workspaces.clone();
+        workspaces[index].shared_env = env;
+        let changed = workspaces[index].clone();
+        self.commit(workspaces)?;
+        Ok(changed)
+    }
+
+    /// Records the name of a shared secret; `false` if it was recorded already. The value
+    /// is the caller's concern.
+    pub fn add_secret_key(&mut self, id: &str, key: &str) -> Result<bool> {
+        let index = self.index_of(id)?;
+        check_env_key(key)?;
+        if self.workspaces[index].shared_env.contains_key(key) {
+            return Err(ValidationError::EnvKeyAlsoSecret(key.to_owned()).into());
+        }
+
+        let mut workspaces = self.workspaces.clone();
+        let added = workspaces[index].secret_env_keys.insert(key.to_owned());
+        if added {
+            self.commit(workspaces)?;
+        }
+        Ok(added)
+    }
+
+    /// Forgets the name of a shared secret. Removing what is not there succeeds.
+    pub fn remove_secret_key(&mut self, id: &str, key: &str) -> Result<()> {
+        let index = self.index_of(id)?;
+        let mut workspaces = self.workspaces.clone();
+        if workspaces[index].secret_env_keys.remove(key) {
+            self.commit(workspaces)?;
+        }
+        Ok(())
     }
 
     /// Removes a workspace and its sources. Running processes are the caller's concern.

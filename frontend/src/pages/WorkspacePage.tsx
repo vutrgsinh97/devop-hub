@@ -203,6 +203,10 @@ export function WorkspacePage({
       onSelect: () => onManage({ kind: "renameWorkspace", workspaceId }),
     },
     {
+      label: "Shared env",
+      onSelect: () => onManage({ kind: "sharedEnv", workspaceId }),
+    },
+    {
       label: "Remove workspace",
       removes: true,
       onSelect: () => onManage({ kind: "removeWorkspace", workspaceId }),

@@ -97,6 +97,14 @@
   during a Build + Restart whose build succeeds; no macOS banner for an event that arrives while the event stream
   reconnects (still in the bell); two open tabs may give two banners. No port-conflict detection.
 
+### Env and shared secrets (oneBrain stack issues)
+- Shared env per workspace with secrets in the Keychain (user, 2026-12-08, accepted with the plan): env of each service
+  is editable in the UI; a workspace has plain shared values (saved in workspaces.json) and secrets (only the name is
+  saved; the value is in the Keychain and never sent back). Order: daemon env < shared < secrets < service env. A secret
+  that cannot be read refuses run, restart and build.
+- Stale Maven jars are handled by changing the run strings by config only, no code (user, 2026-12-08, accepted with the plan).
+- A worktree is added as its own source; no per-run cwd override (user, 2026-12-08, accepted with the plan).
+
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
   No Git writes by agents.

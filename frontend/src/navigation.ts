@@ -19,7 +19,7 @@ export type Navigate = (page: Page) => void;
 
 /** A change to something saved, made in a dialog. */
 export type ManageRequest =
-  | { kind: "renameWorkspace" | "removeWorkspace"; workspaceId: string }
+  | { kind: "renameWorkspace" | "removeWorkspace" | "sharedEnv"; workspaceId: string }
   | { kind: "sourceSettings" | "removeSource"; workspaceId: string; sourceId: string }
   | {
       kind: "editService" | "removeService";

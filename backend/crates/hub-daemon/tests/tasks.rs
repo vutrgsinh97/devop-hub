@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::http::StatusCode as FakeStatus;
+use hub_core::{SecretError, SecretStore};
 use hub_daemon::{App, Options, TaskOptions, serve};
-use hub_tasks::{Glab, SecretStore};
+use hub_tasks::Glab;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -46,21 +47,21 @@ struct MemorySecrets {
 }
 
 impl SecretStore for MemorySecrets {
-    fn get(&self, account: &str) -> hub_tasks::Result<Option<String>> {
+    fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         if self.refused.load(Ordering::SeqCst) {
-            return Err(hub_tasks::Error::Secret("access denied".to_owned()));
+            return Err(SecretError("access denied".to_owned()));
         }
         Ok(self.saved.lock().unwrap().get(account).cloned())
     }
 
-    fn set(&self, account: &str, secret: &str) -> hub_tasks::Result<()> {
+    fn set(&self, account: &str, secret: &str) -> Result<(), SecretError> {
         let mut secrets = self.saved.lock().unwrap();
         secrets.insert(account.to_owned(), secret.to_owned());
         Ok(())
     }
 
-    fn delete(&self, account: &str) -> hub_tasks::Result<()> {
+    fn delete(&self, account: &str) -> Result<(), SecretError> {
         self.saved.lock().unwrap().remove(account);
         Ok(())
     }

@@ -8,7 +8,6 @@ mod hidden;
 mod issues;
 mod items;
 mod redmine;
-mod secrets;
 mod sources;
 mod time;
 
@@ -20,7 +19,6 @@ pub use issues::{
 };
 pub use items::{ITEMS_FILE, ItemKind, TaskItem, TaskStore};
 pub use redmine::{IssueDetails, Note, Redmine, check_token};
-pub use secrets::{Keychain, SecretStore};
 pub use sources::{
     Fetched, GitLabConfig, MrSnapshot, PipelineSnapshot, RedmineConfig, SOURCES_FILE, Snapshots,
     Source, SourceConfigs, SourceKind,

@@ -10,6 +10,7 @@ mod info;
 mod notifications;
 mod router;
 mod services;
+mod shared_env;
 mod state;
 mod tasks;
 mod views;

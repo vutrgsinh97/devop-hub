@@ -1,4 +1,5 @@
 import { scan } from "@/api/client";
+import { repeatedKeys, toEntries } from "@/env";
 import { relativeCwd } from "@/sources";
 import type { EditedService, Source, SourceDraft } from "@/types";
 
@@ -40,27 +41,31 @@ export function savedRows(source: Source): Row[] {
   return source.services.map(({ id, env, name, cwd, run, build }, key) => ({
     key,
     ticked: true,
-    saved: { id, env },
+    saved: { id },
     name,
     cwd: relativeCwd(source.path, cwd),
     run,
     build: build ?? "",
+    env: toEntries(env),
   }));
 }
 
 /** A row for the user to type a service the scan did not suggest. */
 export function emptyRow(rows: Row[]): Row {
   const key = Math.max(-1, ...rows.map((row) => row.key)) + 1;
-  return { key, ticked: true, name: "", cwd: ".", run: "", build: "" };
+  return { key, ticked: true, name: "", cwd: ".", run: "", build: "", env: [] };
 }
 
 function tickedRows(rows: Row[]): Row[] {
   return rows.filter((row) => row.ticked);
 }
 
-/** The background service refuses a service without a name or a run command. */
+/**
+ * The background service refuses a service without a name or a run command. A variable
+ * name used twice never reaches it: only one of the values would be sent.
+ */
 function isComplete(row: Row): boolean {
-  return row.name.trim() !== "" && row.run.trim() !== "";
+  return row.name.trim() !== "" && row.run.trim() !== "" && repeatedKeys(row.env).size === 0;
 }
 
 export function canSaveRows(rows: Row[]): boolean {

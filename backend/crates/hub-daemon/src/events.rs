@@ -257,8 +257,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use hub_core::{SecretError, SecretStore};
     use hub_supervisor::Config;
-    use hub_tasks::{Glab, SecretStore};
+    use hub_tasks::Glab;
 
     use super::*;
     use crate::{Options, TaskOptions};
@@ -266,15 +267,15 @@ mod tests {
     struct NoSecrets;
 
     impl SecretStore for NoSecrets {
-        fn get(&self, _: &str) -> hub_tasks::Result<Option<String>> {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
             Ok(None)
         }
 
-        fn set(&self, _: &str, _: &str) -> hub_tasks::Result<()> {
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretError> {
             Ok(())
         }
 
-        fn delete(&self, _: &str) -> hub_tasks::Result<()> {
+        fn delete(&self, _: &str) -> Result<(), SecretError> {
             Ok(())
         }
     }

@@ -105,6 +105,12 @@ impl From<hub_core::Error> for ApiError {
     }
 }
 
+impl From<hub_core::SecretError> for ApiError {
+    fn from(error: hub_core::SecretError) -> Self {
+        Self::internal(error.to_string())
+    }
+}
+
 impl From<hub_supervisor::Error> for ApiError {
     fn from(error: hub_supervisor::Error) -> Self {
         use hub_supervisor::Error;

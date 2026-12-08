@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { FormError } from "@/components/FormError";
 import { LockableDialog, useDialogLock } from "@/components/LockableDialog";
 import { canSaveRows, savedRows, type Row } from "@/components/serviceRows";
+import { SharedEnvForm } from "@/components/SharedEnvForm";
 import { SuggestionList } from "@/components/SuggestionList";
 import { SuggestionRow } from "@/components/SuggestionRow";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/co
 import { WorkspaceNameForm } from "@/components/WorkspaceNameForm";
 import { useRequest } from "@/hooks/useRequest";
 import type { ManageRequest } from "@/navigation";
-import type { EditedService, Source, Workspace } from "@/types";
+import type { EditedService, SharedEnvChange, Source, Workspace } from "@/types";
 
 export interface ManageActions {
   /** All of these reject with a message for the dialog. */
@@ -17,6 +18,7 @@ export interface ManageActions {
   removeWorkspace: (workspaceId: string) => Promise<void>;
   updateServices: (workspaceId: string, source: Source, services: EditedService[]) => Promise<void>;
   removeSource: (workspaceId: string, sourceId: string) => Promise<void>;
+  saveSharedEnv: (workspaceId: string, change: SharedEnvChange) => Promise<void>;
 }
 
 interface ManageDialogProps {
@@ -58,12 +60,36 @@ export function ManageDialog({ request, workspaces, actions, onClose }: ManageDi
         </>
       );
     }
+    if (request.kind === "sharedEnv") {
+      return (
+        <>
+          <Header
+            title={`Shared env — ${workspace.name}`}
+            description="Passed to every service of the workspace from the next run or build; a service's own env wins. Secret values are kept in the macOS Keychain and are not shown again."
+          />
+          <SharedEnvForm
+            key={workspace.id}
+            workspace={workspace}
+            onCancel={onClose}
+            onSave={(change) => actions.saveSharedEnv(workspace.id, change)}
+            onDone={onClose}
+          />
+        </>
+      );
+    }
     if (request.kind === "removeWorkspace") {
       return (
         <>
           <Header
             title={`Remove workspace “${workspace.name}”?`}
-            description="The workspace and its sources are removed from devops-hub. No folder or file is deleted."
+            description={
+              <>
+                The workspace and its sources are removed from devops-hub. No folder or file is
+                deleted.
+                {workspace.secretEnvKeys.length > 0 &&
+                  " Its shared secrets are also deleted from the Keychain."}
+              </>
+            }
           />
           <ConfirmRemove
             label="Remove workspace"
@@ -169,7 +195,9 @@ export function ManageDialog({ request, workspaces, actions, onClose }: ManageDi
       open={shown !== null}
       onClose={onClose}
       className={
-        request?.kind === "sourceSettings" || request?.kind === "editService"
+        request?.kind === "sourceSettings" ||
+        request?.kind === "editService" ||
+        request?.kind === "sharedEnv"
           ? "max-h-[85svh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl"
           : "sm:max-w-md"
       }

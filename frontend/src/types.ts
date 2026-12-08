@@ -4,6 +4,27 @@ export interface Workspace {
   id: string;
   name: string;
   sources: Source[];
+  /** Environment of every service of the workspace; a service's own `env` wins. */
+  sharedEnv: Record<string, string>;
+  /** Names of the shared secrets. Their values are never sent back. */
+  secretEnvKeys: string[];
+}
+
+/** What saving the shared env changes. */
+export interface SharedEnvChange {
+  /** All plain values. */
+  env: Record<string, string>;
+  /** New and replaced secret values, by name. */
+  secrets: Record<string, string>;
+  /** Names of secrets to remove. */
+  removed: string[];
+}
+
+/** A variable being edited; the id keeps its inputs stable when a row is removed. */
+export interface EnvEntry {
+  id: number;
+  key: string;
+  value: string;
 }
 
 export interface Source {
@@ -229,10 +250,11 @@ export interface ServiceDraft {
   cwd: string;
   run: string;
   build: string;
+  env: EnvEntry[];
 }
 
 /** What a saved service has beyond the form fields. */
-export type SavedService = Pick<Service, "id" | "env">;
+export type SavedService = Pick<Service, "id">;
 
 /** A row of "Edit services"; `saved` is missing for a new one. */
 export type EditedService = ServiceDraft & { saved?: SavedService };

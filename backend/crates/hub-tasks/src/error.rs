@@ -34,3 +34,9 @@ pub enum Error {
     #[error("Keychain: {0}")]
     Secret(String),
 }
+
+impl From<hub_core::SecretError> for Error {
+    fn from(error: hub_core::SecretError) -> Self {
+        Self::Secret(error.0)
+    }
+}

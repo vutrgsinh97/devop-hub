@@ -1,6 +1,6 @@
 //! Actions on services, their live state and their logs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
@@ -8,13 +8,14 @@ use std::task::{Context, Poll, Waker};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use hub_core::{Registry, Service, ServiceRuntime, ServiceStatus};
+use hub_core::{Registry, Service, ServiceRuntime, ServiceStatus, Workspace};
 use hub_supervisor::{Action, Supervisor};
 use serde::{Deserialize, Serialize};
 
 use crate::App;
 use crate::error::{ApiError, ApiQuery, ApiResult, blocking};
-use crate::state::{ActionFailure, find_service};
+use crate::shared_env::{read_secrets, with_shared_env};
+use crate::state::{ActionFailure, find_in_workspace, find_service};
 
 pub(crate) const DEFAULT_TAIL: usize = 1000;
 pub(crate) const MAX_TAIL: usize = 10_000;
@@ -22,30 +23,62 @@ pub(crate) const MAX_TAIL: usize = 10_000;
 type Accepted = ApiResult<(StatusCode, Json<ServiceRuntime>)>;
 
 pub(crate) async fn run(State(app): State<App>, Path(id): Path<String>) -> Accepted {
-    act(&app, &id, Action::Run)
+    act(&app, &id, Action::Run).await
 }
 
 pub(crate) async fn stop(State(app): State<App>, Path(id): Path<String>) -> Accepted {
-    act(&app, &id, Action::Stop)
+    act(&app, &id, Action::Stop).await
 }
 
 pub(crate) async fn restart(State(app): State<App>, Path(id): Path<String>) -> Accepted {
-    act(&app, &id, Action::Restart)
+    act(&app, &id, Action::Restart).await
 }
 
 pub(crate) async fn build(State(app): State<App>, Path(id): Path<String>) -> Accepted {
-    act(&app, &id, Action::Build)
+    act(&app, &id, Action::Build).await
 }
 
 pub(crate) async fn build_restart(State(app): State<App>, Path(id): Path<String>) -> Accepted {
-    act(&app, &id, Action::BuildRestart)
+    act(&app, &id, Action::BuildRestart).await
 }
 
-fn act(app: &App, id: &str, action: Action) -> Accepted {
-    let registry = app.registry();
-    let service = find_service(&registry, id)?;
-    start(app, &registry, service, action)?;
-    Ok((StatusCode::ACCEPTED, Json(app.supervisor.runtime(id))))
+async fn act(app: &App, id: &str, action: Action) -> Accepted {
+    // Stopping starts nothing, so it must not depend on the secrets.
+    let needed = |workspace: &Workspace| match action {
+        Action::Stop => BTreeSet::new(),
+        _ => workspace.secret_env_keys.clone(),
+    };
+    let require_startable = |workspace: &Workspace| match action {
+        Action::Stop => Ok(()),
+        _ => app.require_not_removing(&workspace.id),
+    };
+    loop {
+        let (workspace_id, keys) = {
+            let registry = app.registry();
+            let (workspace, _) = find_in_workspace(&registry, id)?;
+            require_startable(workspace)?;
+            (workspace.id.clone(), needed(workspace))
+        };
+        // Read without the registry held: the Keychain may wait for the user.
+        let secrets = if keys.is_empty() {
+            BTreeMap::new()
+        } else {
+            let (app, keys) = (app.clone(), keys.clone());
+            blocking(move || read_secrets(&app, &workspace_id, &keys)).await?
+        };
+
+        let registry = app.registry();
+        let (workspace, service) = find_in_workspace(&registry, id)?;
+        // A removal may have begun while the secrets were read.
+        require_startable(workspace)?;
+        // A secret was added or removed while the others were read.
+        if needed(workspace) != keys {
+            continue;
+        }
+        let service = with_shared_env(workspace, secrets, service);
+        start(app, &registry, service, action)?;
+        return Ok((StatusCode::ACCEPTED, Json(app.supervisor.runtime(id))));
+    }
 }
 
 /// Begins an action and returns as soon as the supervisor has accepted it. Taking the

@@ -48,4 +48,10 @@ pub enum ValidationError {
     InvalidId(String),
     #[error("id is already used: {0}")]
     DuplicateId(String),
+    #[error(
+        "environment variable name must start with a letter or '_' and contain only letters, digits and '_': {0:?}"
+    )]
+    InvalidEnvKey(String),
+    #[error("{0} cannot be both a shared value and a shared secret")]
+    EnvKeyAlsoSecret(String),
 }

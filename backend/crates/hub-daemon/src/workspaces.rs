@@ -7,9 +7,9 @@ use axum::http::StatusCode;
 use hub_core::{Service, ServiceStatus, Source, Workspace};
 use serde::Deserialize;
 
-use crate::error::{ApiError, ApiJson, ApiResult};
+use crate::error::{ApiError, ApiJson, ApiResult, blocking};
 use crate::views::{SourceView, WorkspaceView};
-use crate::{App, views};
+use crate::{App, shared_env, views};
 
 #[derive(Deserialize)]
 pub(crate) struct Name {
@@ -44,15 +44,32 @@ pub(crate) async fn remove(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let mut registry = app.registry();
-    if let Some(workspace) = registry.get(&id) {
-        require_idle(
-            &app,
-            workspace.sources.iter().flat_map(|source| &source.services),
-        )?;
-    }
-    registry.remove(&id)?;
-    Ok(StatusCode::NO_CONTENT)
+    blocking(move || {
+        let _changing = app.secret_changes();
+        // The secrets go before the workspace: if the Keychain refuses, the workspace
+        // stays and removing it can be tried again. Nothing of it can be started in the
+        // meantime, so it is still idle when it is removed.
+        let (_removal, secret_keys) = {
+            let registry = app.registry();
+            let workspace = registry.get(&id);
+            require_idle_workspace(&app, workspace)?;
+            let keys = workspace.map(|workspace| workspace.secret_env_keys.clone());
+            (app.begin_removal(&id), keys)
+        };
+        for key in secret_keys.iter().flatten() {
+            shared_env::delete_secret(&app, &id, key)?;
+        }
+        app.registry().remove(&id)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+fn require_idle_workspace(app: &App, workspace: Option<&Workspace>) -> ApiResult<()> {
+    let sources = workspace
+        .into_iter()
+        .flat_map(|workspace| &workspace.sources);
+    require_idle(app, sources.flat_map(|source| &source.services))
 }
 
 pub(crate) async fn add_source(

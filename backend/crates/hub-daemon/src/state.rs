@@ -1,13 +1,14 @@
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use hub_core::{Registry, Service};
+use hub_core::{Keychain, Registry, SecretStore, Service, Workspace};
 use hub_git::Git;
 use hub_supervisor::{Config, Supervisor};
-use hub_tasks::{Glab, Keychain, RedmineConfig, SecretStore, SourceKind, TaskStore};
+use hub_tasks::{Glab, RedmineConfig, SourceKind, TaskStore};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
@@ -32,6 +33,7 @@ pub struct Options {
 /// How the sources of the Tasks menu are reached.
 pub struct TaskOptions {
     pub glab: Glab,
+    /// Also holds the shared secrets of the workspaces.
     pub secrets: Arc<dyn SecretStore>,
     /// For one request to Redmine.
     pub redmine_timeout: Duration,
@@ -77,6 +79,10 @@ pub struct App {
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) redmine_timeout: Duration,
     tokens: Arc<Mutex<Option<KnownToken>>>,
+    /// Held while a shared secret and its recorded name are changed together.
+    secret_changes: Arc<Mutex<()>>,
+    /// The workspaces being removed, none of whose services may be started.
+    removing: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) data_dir: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) ui_dir: PathBuf,
@@ -114,6 +120,8 @@ impl App {
             secrets: options.tasks.secrets,
             redmine_timeout: options.tasks.redmine_timeout,
             tokens: Arc::default(),
+            secret_changes: Arc::default(),
+            removing: Arc::default(),
             data_dir: options.data_dir,
             home: options.home,
             ui_dir: options.ui_dir,
@@ -134,6 +142,38 @@ impl App {
     pub(crate) fn tasks(&self) -> MutexGuard<'_, TaskStore> {
         // Like the registry, it only changes after a successful write.
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// May be held across a Keychain prompt, so take it off the request threads.
+    pub(crate) fn secret_changes(&self) -> MutexGuard<'_, ()> {
+        self.secret_changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn removing(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.removing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the services of the workspace from being started until the answer is dropped.
+    /// Call it with the registry held, so that no start can come between this and the
+    /// check that the workspace is idle.
+    pub(crate) fn begin_removal(&self, workspace_id: &str) -> Removal<'_> {
+        self.removing().insert(workspace_id.to_owned());
+        Removal {
+            app: self,
+            workspace_id: workspace_id.to_owned(),
+        }
+    }
+
+    /// Asked with the registry held, before anything of the workspace is started.
+    pub(crate) fn require_not_removing(&self, workspace_id: &str) -> Result<(), ApiError> {
+        if self.removing().contains(workspace_id) {
+            return Err(ApiError::refused(
+                "the workspace is being removed; nothing of it can be started or built",
+            ));
+        }
+        Ok(())
     }
 
     fn known_token(&self) -> MutexGuard<'_, Option<KnownToken>> {
@@ -171,7 +211,7 @@ impl App {
         known: &mut Option<KnownToken>,
         account: String,
     ) -> hub_tasks::Result<Option<String>> {
-        let read = self.secrets.get(&account);
+        let read = self.secrets.get(&account).map_err(hub_tasks::Error::from);
         let saved = match &read {
             Ok(token) => Ok(token.is_some()),
             Err(error) => {
@@ -216,6 +256,18 @@ impl App {
     }
 }
 
+/// A removal under way; see [`App::begin_removal`].
+pub(crate) struct Removal<'a> {
+    app: &'a App,
+    workspace_id: String,
+}
+
+impl Drop for Removal<'_> {
+    fn drop(&mut self) {
+        self.app.removing().remove(&self.workspace_id);
+    }
+}
+
 fn resolve_on_shutdown(shutdown: &watch::Sender<bool>) -> impl Future<Output = ()> + Send + use<> {
     let mut shutdown = shutdown.subscribe();
     async move {
@@ -225,12 +277,23 @@ fn resolve_on_shutdown(shutdown: &watch::Sender<bool>) -> impl Future<Output = (
 }
 
 pub(crate) fn find_service(registry: &Registry, id: &str) -> Result<Service, ApiError> {
+    find_in_workspace(registry, id).map(|(_, service)| service.clone())
+}
+
+/// A service together with the workspace it belongs to.
+pub(crate) fn find_in_workspace<'a>(
+    registry: &'a Registry,
+    id: &str,
+) -> Result<(&'a Workspace, &'a Service), ApiError> {
     registry
         .list()
         .iter()
-        .flat_map(|workspace| &workspace.sources)
-        .flat_map(|source| &source.services)
-        .find(|service| service.id == id)
-        .cloned()
+        .flat_map(|workspace| {
+            workspace
+                .sources
+                .iter()
+                .flat_map(move |source| source.services.iter().map(move |s| (workspace, s)))
+        })
+        .find(|(_, service)| service.id == id)
         .ok_or_else(|| ApiError::not_found(format!("service not found: {id}")))
 }

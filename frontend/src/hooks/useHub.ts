@@ -10,6 +10,7 @@ import type {
   ServiceLog,
   ServiceInfo,
   ServiceRuntime,
+  SharedEnvChange,
   Source,
   SourceDraft,
   Workspace,
@@ -292,6 +293,23 @@ export function useHub(
     [changeWorkspace],
   );
 
+  /** Removals first, so that a name can move between plain values and secrets. */
+  const saveSharedEnv = useCallback(
+    async (workspaceId: string, { env, secrets, removed }: SharedEnvChange) => {
+      try {
+        for (const key of removed) await api.removeSecret(workspaceId, key);
+        await api.saveSharedEnv(workspaceId, env);
+        for (const [key, value] of Object.entries(secrets)) {
+          await api.saveSecret(workspaceId, key, value);
+        }
+      } finally {
+        // Also after a failure: part of the change may have been saved.
+        await refresh();
+      }
+    },
+    [refresh],
+  );
+
   const removeSource = useCallback(
     async (workspaceId: string, sourceId: string) => {
       await api.removeSource(workspaceId, sourceId);
@@ -308,6 +326,7 @@ export function useHub(
     removeWorkspace,
     updateServices,
     removeSource,
+    saveSharedEnv,
     workspaces,
     runtimes,
     connection,

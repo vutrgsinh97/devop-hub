@@ -1,6 +1,7 @@
 //! Workspaces and sources as the API returns them: what is saved, plus what is read from
 //! disk for each answer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use hub_core::{Service, Source, Workspace};
@@ -36,6 +37,9 @@ pub(crate) struct WorkspaceView {
     id: String,
     name: String,
     sources: Vec<SourceView>,
+    shared_env: BTreeMap<String, String>,
+    /// Names only: no answer ever carries a secret value.
+    secret_env_keys: BTreeSet<String>,
 }
 
 fn source_view(source: Source, home: &Path) -> SourceView {
@@ -64,14 +68,22 @@ fn source_view(source: Source, home: &Path) -> SourceView {
 }
 
 fn workspace_view(workspace: Workspace, home: &Path) -> WorkspaceView {
+    let Workspace {
+        id,
+        name,
+        sources,
+        shared_env,
+        secret_env_keys,
+    } = workspace;
     WorkspaceView {
-        id: workspace.id,
-        name: workspace.name,
-        sources: workspace
-            .sources
+        id,
+        name,
+        sources: sources
             .into_iter()
             .map(|source| source_view(source, home))
             .collect(),
+        shared_env,
+        secret_env_keys,
     }
 }
 

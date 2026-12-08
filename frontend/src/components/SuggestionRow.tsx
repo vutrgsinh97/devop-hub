@@ -1,11 +1,13 @@
 import { useId } from "react";
 import { Trash2 } from "lucide-react";
+import { EnvEditor } from "@/components/EnvEditor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { ServiceDraft } from "@/types";
 
-type Field = keyof ServiceDraft;
+/** The fields typed as one line of text. */
+type Field = Exclude<keyof ServiceDraft, "env">;
 
 const fields: { key: Field; label: string }[] = [
   { key: "name", label: "Name" },
@@ -59,6 +61,9 @@ export function SuggestionRow({
             />
           </div>
         ))}
+        <div className="min-w-0 sm:col-span-2">
+          <EnvEditor entries={draft.env} onChange={(env) => onChange({ env })} />
+        </div>
       </div>
       {onRemove && (
         <Button variant="ghost" size="icon-sm" aria-label={`Remove ${name}`} onClick={onRemove}>

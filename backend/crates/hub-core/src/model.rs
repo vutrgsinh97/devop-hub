@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,12 @@ pub struct Workspace {
     pub name: String,
     #[serde(default)]
     pub sources: Vec<Source>,
+    /// Environment of every service of the workspace; a service's own `env` wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shared_env: BTreeMap<String, String>,
+    /// Names of the shared secrets. Their values are only in the secret store.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub secret_env_keys: BTreeSet<String>,
 }
 
 /// A folder added to a workspace, under version control or not.

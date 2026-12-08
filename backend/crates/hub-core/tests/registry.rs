@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -507,12 +507,81 @@ fn json_field_names_are_stable() {
                 env: BTreeMap::from([("A".into(), "1".into())]),
             }],
         }],
+        shared_env: BTreeMap::from([("B".into(), "2".into())]),
+        secret_env_keys: BTreeSet::from(["C".into()]),
     };
 
     assert_eq!(
         serde_json::to_string(&full).unwrap(),
-        r#"{"id":"w1","name":"shop","sources":[{"id":"r1","name":"shop","path":"/shop","services":[{"id":"s1","name":"web","cwd":"/shop/web","run":"npm run dev","build":"npm run build","env":{"A":"1"}}]}]}"#
+        r#"{"id":"w1","name":"shop","sources":[{"id":"r1","name":"shop","path":"/shop","services":[{"id":"s1","name":"web","cwd":"/shop/web","run":"npm run dev","build":"npm run build","env":{"A":"1"}}]}],"sharedEnv":{"B":"2"},"secretEnvKeys":["C"]}"#
     );
+}
+
+#[test]
+fn a_file_without_shared_env_still_loads() {
+    let data = TempDir::new().unwrap();
+    fs::write(
+        data.path().join(WORKSPACES_FILE),
+        r#"{"version":1,"workspaces":[{"id":"w1","name":"shop","sources":[]}]}"#,
+    )
+    .unwrap();
+
+    let registry = Registry::load(data.path()).unwrap();
+
+    let workspace = registry.get("w1").unwrap();
+    assert!(workspace.shared_env.is_empty());
+    assert!(workspace.secret_env_keys.is_empty());
+}
+
+#[test]
+fn a_service_env_key_must_be_a_variable_name() {
+    let error = rejected_add(|source| {
+        source.services[0].env.insert("MY-KEY".into(), "1".into());
+    });
+
+    assert_eq!(error, ValidationError::InvalidEnvKey("MY-KEY".into()));
+}
+
+#[test]
+fn shared_env_and_secret_names_are_saved_and_kept_apart() {
+    let mut f = fixture();
+    let id = f.workspace.clone();
+    let env = BTreeMap::from([("PROFILE".to_owned(), "local".to_owned())]);
+
+    f.registry.set_shared_env(&id, env.clone()).unwrap();
+    assert!(f.registry.add_secret_key(&id, "SECRET").unwrap());
+    assert!(!f.registry.add_secret_key(&id, "SECRET").unwrap());
+
+    let saved = f.reloaded();
+    assert_eq!(saved.get(&id).unwrap().shared_env, env);
+    assert_eq!(
+        saved.get(&id).unwrap().secret_env_keys,
+        BTreeSet::from(["SECRET".to_owned()])
+    );
+
+    assert_eq!(
+        rejection(f.registry.add_secret_key(&id, "PROFILE")),
+        ValidationError::EnvKeyAlsoSecret("PROFILE".into())
+    );
+    assert_eq!(
+        rejection(f.registry.add_secret_key(&id, "no way")),
+        ValidationError::InvalidEnvKey("no way".into())
+    );
+    let clash = BTreeMap::from([("SECRET".to_owned(), "x".to_owned())]);
+    assert_eq!(
+        rejection(f.registry.set_shared_env(&id, clash)),
+        ValidationError::EnvKeyAlsoSecret("SECRET".into())
+    );
+    let invalid = BTreeMap::from([("1X".to_owned(), "x".to_owned())]);
+    assert_eq!(
+        rejection(f.registry.set_shared_env(&id, invalid)),
+        ValidationError::InvalidEnvKey("1X".into())
+    );
+    assert_eq!(f.registry.get(&id).unwrap().shared_env, env);
+
+    f.registry.remove_secret_key(&id, "SECRET").unwrap();
+    f.registry.remove_secret_key(&id, "SECRET").unwrap();
+    assert!(f.reloaded().get(&id).unwrap().secret_env_keys.is_empty());
 }
 
 #[test]

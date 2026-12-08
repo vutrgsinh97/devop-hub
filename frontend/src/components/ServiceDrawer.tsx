@@ -107,6 +107,7 @@ function DrawerBody({
   const { source, service, runtime, git, menu, onMenuOpen } = item;
   const label = serviceLabel(source, service);
   const active = isActive(runtime);
+  const env = Object.entries(service.env ?? {});
 
   return (
     <>
@@ -148,6 +149,15 @@ function DrawerBody({
           </Info>
           <Info label="Build command" wide>
             <span className="font-mono">{service.build || "—"}</span>
+          </Info>
+          <Info label="Environment" wide>
+            {env.length === 0
+              ? "—"
+              : env.map(([key, value]) => (
+                  <div key={key} className="font-mono">
+                    {key} = {value}
+                  </div>
+                ))}
           </Info>
           <Info label="Last build" wide>
             {buildText(runtime.lastBuild)}

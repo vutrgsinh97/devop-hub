@@ -49,8 +49,22 @@ pub(crate) fn validate_source(source: &Source, others: &[&Source]) -> Result<(),
             return Err(ValidationError::DuplicateId(service.id.clone()));
         }
         check_cwd(&service.cwd, &root)?;
+        service.env.keys().try_for_each(|key| check_env_key(key))?;
     }
     Ok(())
+}
+
+pub(crate) fn check_env_key(key: &str) -> Result<(), ValidationError> {
+    let mut chars = key.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidEnvKey(key.to_owned()))
+    }
 }
 
 // Ids end up in file names (logs) and URLs, so path characters must not get through.
@@ -90,4 +104,23 @@ fn resolve_folder(path: &Path) -> Option<PathBuf> {
     path.canonicalize()
         .ok()
         .filter(|resolved| resolved.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_keys_are_shell_variable_names() {
+        for key in ["A", "_", "_a1", "SPRING_PROFILES_ACTIVE", "lower"] {
+            assert_eq!(check_env_key(key), Ok(()), "{key}");
+        }
+        for key in ["", "1A", "A-B", "A.B", "A B", "A=B", " A", "É", "A\0"] {
+            assert_eq!(
+                check_env_key(key),
+                Err(ValidationError::InvalidEnvKey(key.to_owned())),
+                "{key:?}"
+            );
+        }
+    }
 }
