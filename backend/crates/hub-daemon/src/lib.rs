@@ -7,6 +7,7 @@ mod folders;
 mod git;
 mod host;
 mod info;
+mod notifications;
 mod router;
 mod services;
 mod state;

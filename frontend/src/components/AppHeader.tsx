@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { HubSearch } from "@/components/HubSearch";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -26,11 +27,13 @@ const pageTitles: Record<Exclude<Page["kind"], "workspace">, string> = {
 interface AppHeaderProps {
   page: Page;
   workspaces: Workspace[];
+  /** The notification bell. */
+  bell: ReactNode;
   onNavigate: Navigate;
   onNewWorkspace: () => void;
 }
 
-export function AppHeader({ page, workspaces, onNavigate, onNewWorkspace }: AppHeaderProps) {
+export function AppHeader({ page, workspaces, bell, onNavigate, onNewWorkspace }: AppHeaderProps) {
   const title =
     page.kind === "workspace"
       ? workspaces.find((workspace) => workspace.id === page.workspaceId)?.name
@@ -71,6 +74,7 @@ export function AppHeader({ page, workspaces, onNavigate, onNewWorkspace }: AppH
         <div className="hidden sm:block">
           <HubSearch workspaces={workspaces} onSelect={onNavigate} />
         </div>
+        {bell}
         <ThemeToggle />
         <Button onClick={onNewWorkspace}>
           <Plus />

@@ -248,6 +248,21 @@ export function useRedmineIssues(includeHidden: boolean, revision: number) {
   return useLoaded(`${includeHidden}`, load, revision);
 }
 
+/** Asks Redmine once; mount again to search again. */
+export function useRedmineSearch(query: string) {
+  const load = useCallback(() => api.searchRedmine(query), [query]);
+  return useLoaded(query, load, 0);
+}
+
+/** `issueId` missing: nothing is asked for. */
+export function useRedmineChildren(issueId: number | undefined) {
+  const load = useCallback(
+    () => (issueId === undefined ? Promise.resolve(undefined) : api.listRedmineChildren(issueId)),
+    [issueId],
+  );
+  return useLoaded(`${issueId}`, load, 0);
+}
+
 /** `issueId` missing: nothing is asked for. */
 export function useRedmineIssue(issueId: number | undefined, revision: string) {
   const load = useCallback(

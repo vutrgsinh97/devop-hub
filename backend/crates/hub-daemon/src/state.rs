@@ -12,6 +12,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
 use crate::error::ApiError;
+use crate::notifications::{self, Notifications};
 use crate::tasks::Running;
 
 const FAILURE_CAPACITY: usize = 64;
@@ -80,6 +81,7 @@ pub struct App {
     pub(crate) home: PathBuf,
     pub(crate) ui_dir: PathBuf,
     pub(crate) failures: broadcast::Sender<ActionFailure>,
+    pub(crate) notifications: Notifications,
     shutdown: watch::Sender<bool>,
 }
 
@@ -89,10 +91,21 @@ impl App {
     pub fn open(options: Options) -> anyhow::Result<Self> {
         let registry = Registry::load(&options.data_dir).context("cannot load the workspaces")?;
         let tasks = TaskStore::load(&options.data_dir).context("cannot load the tasks")?;
+        let notifications =
+            Notifications::load(&options.data_dir).context("cannot load the notifications")?;
         let supervisor = Supervisor::open(&options.data_dir, options.supervisor)
             .context("cannot start the supervisor")?;
+        let registry = Arc::new(Mutex::new(registry));
+        let shutdown = watch::Sender::new(false);
+        // It must not hold the app, which it would keep alive.
+        notifications::record(
+            notifications.clone(),
+            supervisor.clone(),
+            registry.clone(),
+            resolve_on_shutdown(&shutdown),
+        );
         Ok(Self {
-            registry: Arc::new(Mutex::new(registry)),
+            registry,
             supervisor,
             git: Git::with_timeouts(options.git_timeouts),
             tasks: Arc::new(Mutex::new(tasks)),
@@ -105,7 +118,8 @@ impl App {
             home: options.home,
             ui_dir: options.ui_dir,
             failures: broadcast::Sender::new(FAILURE_CAPACITY),
-            shutdown: watch::Sender::new(false),
+            notifications,
+            shutdown,
         })
     }
 
@@ -198,11 +212,15 @@ impl App {
 
     /// Resolves once a shutdown was announced.
     pub(crate) fn stopping(&self) -> impl Future<Output = ()> + Send + use<> {
-        let mut shutdown = self.shutdown.subscribe();
-        async move {
-            // An error means the app is gone, which is a shutdown too.
-            let _ = shutdown.wait_for(|stop| *stop).await;
-        }
+        resolve_on_shutdown(&self.shutdown)
+    }
+}
+
+fn resolve_on_shutdown(shutdown: &watch::Sender<bool>) -> impl Future<Output = ()> + Send + use<> {
+    let mut shutdown = shutdown.subscribe();
+    async move {
+        // An error means the app is gone, which is a shutdown too.
+        let _ = shutdown.wait_for(|stop| *stop).await;
     }
 }
 

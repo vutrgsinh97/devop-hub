@@ -498,6 +498,47 @@ async fn a_refetch_fills_the_cards_of_saved_items_without_adding_rows() {
     assert_eq!(card["items"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn redmine_is_searched_live_and_nothing_is_saved() {
+    let url = fake_redmine().await;
+    let daemon = Daemon::start().await;
+    for path in [
+        "/redmine/search",
+        "/redmine/search?q=",
+        "/redmine/search?q=%20",
+    ] {
+        let (status, body) = daemon.call(Method::GET, path, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    let (status, body) = daemon
+        .call(Method::GET, "/redmine/search?q=page", None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "not enabled: {body}");
+
+    let settings = json!({"enabled": true, "url": url});
+    daemon
+        .call(Method::PUT, "/sources/redmine", Some(settings))
+        .await;
+    let body = json!({"token": TOKEN});
+    daemon
+        .call(Method::PUT, "/sources/redmine/token", Some(body))
+        .await;
+
+    let found = daemon.get("/redmine/search?q=broken%20page").await;
+    assert_eq!(found[0]["id"], 3, "{found}");
+    assert_eq!(found[0]["subject"], "Broken page");
+    assert_eq!(found[0]["url"], format!("{url}/issues/3"));
+    let children = daemon.get("/redmine/issues/2/children").await;
+    assert_eq!(children[0]["id"], 3, "{children}");
+    let (status, body) = daemon
+        .call(Method::GET, "/redmine/issues/x/children", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    assert_eq!(daemon.get("/redmine/issues").await, json!([]));
+    assert!(!daemon.file("data/redmine-issues.json").exists());
+}
+
 /// A Redmine with one issue; it accepts only `TOKEN`.
 async fn fake_redmine() -> String {
     counting_redmine().await.0

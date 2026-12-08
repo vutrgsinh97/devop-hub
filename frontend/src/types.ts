@@ -95,8 +95,8 @@ export interface RedmineParent {
   tracker?: string;
 }
 
-/** A Redmine issue with its items. Without a refetch since it was saved, only the basics. */
-export interface RedmineIssue {
+/** What a card or a search result says about an issue. */
+export interface RedmineIssueInfo {
   id: number;
   url: string;
   subject: string;
@@ -111,6 +111,10 @@ export interface RedmineIssue {
   /** `YYYY-MM-DD`. */
   dueDate?: string;
   updatedOn: number;
+}
+
+/** A saved Redmine issue with its items. Without a refetch since it was saved, only the basics. */
+export interface RedmineIssue extends RedmineIssueInfo {
   newNotes: number;
   /** Who wrote the new notes, each once. */
   newNoteAuthors: string[];
@@ -190,6 +194,20 @@ export interface ServiceRuntime {
   lastBuild?: BuildResult;
   /** When the process was last started by Run or Restart (ms since epoch); absent if never. */
   lastRunAt?: number;
+}
+
+/** A process event recorded by the service, also while no page is open. */
+export interface ProcessNotification {
+  id: string;
+  kind: "service_exited" | "build_failed";
+  serviceId: string;
+  serviceName: string;
+  workspaceId: string;
+  /** How the service or the build command ended. */
+  detail: { code?: number; signal?: string } | null;
+  createdAt: number;
+  /** Null while unread. */
+  readAt: number | null;
 }
 
 export interface LogLine {

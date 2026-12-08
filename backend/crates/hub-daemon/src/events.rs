@@ -1,4 +1,4 @@
-//! The server-sent event stream: service state, and the log of one service.
+//! The server-sent event stream: service state, notifications, and the log of one service.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::App;
 use crate::error::{ApiQuery, ApiResult, blocking};
+use crate::notifications::Notification;
 use crate::services::{DEFAULT_TAIL, MAX_TAIL, runtimes};
 use crate::state::{ActionFailure, find_service};
 
@@ -57,6 +58,7 @@ enum Message {
         lines: Vec<String>,
     },
     ActionError(ActionFailure),
+    Notification(Notification),
 }
 
 impl Message {
@@ -68,6 +70,7 @@ impl Message {
             Self::LogTail { .. } => "logTail",
             Self::Log { .. } => "log",
             Self::ActionError(_) => "actionError",
+            Self::Notification(_) => "notification",
         }
     }
 }
@@ -85,6 +88,7 @@ pub(crate) async fn stream(
     // Subscribe before anything is read, so that no change falls in between.
     let events = app.supervisor.subscribe();
     let failures = app.failures.subscribe();
+    let notifications = app.notifications.subscribe();
     let mut first = Vec::new();
     let mut followed = None;
     if let Some(service_id) = watch.logs.filter(|id| !id.is_empty()) {
@@ -106,10 +110,22 @@ pub(crate) async fn stream(
 
     let (sender, receiver) = mpsc::channel(OUTBOX_CAPACITY);
     let stopping = app.stopping();
-    tokio::spawn(forward(
-        app, sender, first, events, failures, followed, stopping,
-    ));
+    let feeds = Feeds {
+        events,
+        failures,
+        notifications,
+        followed,
+    };
+    tokio::spawn(forward(app, sender, first, feeds, stopping));
     Ok(Sse::new(Outbox(receiver)).keep_alive(KeepAlive::default()))
+}
+
+/// What is passed on to one client.
+struct Feeds {
+    events: broadcast::Receiver<Event>,
+    failures: broadcast::Receiver<ActionFailure>,
+    notifications: broadcast::Receiver<Notification>,
+    followed: Option<Followed>,
 }
 
 /// The response side of the stream; it ends when the forwarding task does.
@@ -128,11 +144,15 @@ async fn forward(
     app: App,
     outbox: mpsc::Sender<SseEvent>,
     first: Vec<Message>,
-    mut events: broadcast::Receiver<Event>,
-    mut failures: broadcast::Receiver<ActionFailure>,
-    mut followed: Option<Followed>,
+    feeds: Feeds,
     stopping: impl Future<Output = ()>,
 ) {
+    let Feeds {
+        mut events,
+        mut failures,
+        mut notifications,
+        mut followed,
+    } = feeds;
     for message in first {
         if !send(&outbox, &message).await {
             return;
@@ -149,6 +169,12 @@ async fn forward(
             },
             failure = failures.recv() => match failure {
                 Ok(failure) => send(&outbox, &Message::ActionError(failure)).await,
+                Err(RecvError::Lagged(_)) => true,
+                Err(RecvError::Closed) => return,
+            },
+            added = notifications.recv() => match added {
+                Ok(added) => send(&outbox, &Message::Notification(added)).await,
+                // The client reads the saved list again when it reconnects.
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },

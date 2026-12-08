@@ -1303,6 +1303,72 @@ async fn services_with_a_repository_of_their_own_have_git_too() {
 }
 
 #[tokio::test]
+async fn exits_and_failed_builds_are_notified_and_kept_but_a_stop_is_not() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("app");
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([
+                {"name": "stopped", "cwd": source, "run": "sleep 30"},
+                {"name": "broken", "cwd": source, "run": "exit 3", "build": "exit 4"},
+            ]),
+        )
+        .await;
+    let (stopped, broken) = (&services[0], &services[1]);
+    let mut events = daemon.events("").await;
+
+    daemon.action(stopped, "run").await;
+    daemon.wait_for_status(stopped, "running").await;
+    daemon.action(stopped, "stop").await;
+    daemon.wait_for_status(stopped, "stopped").await;
+
+    daemon.action(broken, "run").await;
+    let exit = events.until("notification", |_| true).await;
+    assert_eq!(exit["kind"], "service_exited");
+    assert_eq!(exit["serviceId"], broken.as_str());
+    assert_eq!(exit["serviceName"], "broken");
+    assert_eq!(exit["workspaceId"], workspace.as_str());
+    assert_eq!(exit["detail"], json!({"code": 3}));
+    assert_eq!(exit["readAt"], Value::Null);
+
+    // The service stays exited after the build, which is not a second exit.
+    daemon.action(broken, "build").await;
+    let build = events.until("notification", |_| true).await;
+    assert_eq!(build["kind"], "build_failed");
+    assert_eq!(build["detail"], json!({"code": 4}));
+
+    let (status, listed) = daemon.get("/api/notifications").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed, json!([build, exit]));
+
+    let (status, error) = daemon.post("/api/notifications/read", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let (status, body) = daemon
+        .post("/api/notifications/read", json!({"ids": [exit["id"]]}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, listed) = daemon.get("/api/notifications").await;
+    assert_eq!(listed[0]["readAt"], Value::Null);
+    assert!(listed[1]["readAt"].is_u64(), "{listed}");
+    daemon
+        .post("/api/notifications/read", json!({"all": true}))
+        .await;
+    let (_, read) = daemon.get("/api/notifications").await;
+    assert!(read[0]["readAt"].is_u64(), "{read}");
+    drop(events);
+    daemon.shut_down().await;
+
+    let daemon = sandbox.start().await;
+    let (_, reloaded) = daemon.get("/api/notifications").await;
+    assert_eq!(reloaded, read);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
 async fn the_runtime_has_the_time_of_the_last_run_once_it_ran() {
     let sandbox = Sandbox::new();
     let daemon = sandbox.start().await;

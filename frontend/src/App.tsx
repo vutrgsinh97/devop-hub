@@ -8,8 +8,10 @@ import { EmptyState } from "@/components/EmptyState";
 import { ManageDialog } from "@/components/ManageDialog";
 import { NewWorkspaceDialog } from "@/components/NewWorkspaceDialog";
 import { Notices } from "@/components/Notices";
+import { NotificationBell } from "@/components/NotificationBell";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useHub } from "@/hooks/useHub";
+import { useNotifications } from "@/hooks/useNotifications";
 import { useTasks } from "@/hooks/useTasks";
 import type { ManageRequest, Page } from "@/navigation";
 import { LogsPage } from "@/pages/LogsPage";
@@ -18,12 +20,13 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { TasksPage } from "@/pages/TasksPage";
 import { WorkspacePage } from "@/pages/WorkspacePage";
 import { WorkspacesPage } from "@/pages/WorkspacesPage";
-import type { Source } from "@/types";
+import type { ProcessNotification, Source, TaskSourceName } from "@/types";
 
 export default function App() {
-  const hub = useHub();
+  const notifications = useNotifications(openService);
+  const hub = useHub(notifications.reload, notifications.receive);
   const { runtimes, connection, runAction } = hub;
-  const tasks = useTasks(connection === "online", (tab) => navigate({ kind: "tasks", tab }));
+  const tasks = useTasks(connection === "online", openTasks);
   const workspaces = hub.workspaces ?? [];
   const loaded = hub.workspaces !== undefined;
   // The visit number remounts the workspace page, so a new navigation applies its focus.
@@ -43,6 +46,20 @@ export default function App() {
 
   function navigate(next: Page) {
     setLocation((current) => ({ page: next, visit: current.visit + 1 }));
+  }
+
+  function openTasks(tab: TaskSourceName) {
+    navigate({ kind: "tasks", tab });
+  }
+
+  /** Opens the details drawer of the service, unless it was removed since. */
+  function openService({ workspaceId, serviceId }: ProcessNotification) {
+    const workspace = workspaces.find((item) => item.id === workspaceId);
+    const source = workspace?.sources.find(({ services }) =>
+      services.some((service) => service.id === serviceId),
+    );
+    if (!source) return;
+    navigate({ kind: "workspace", workspaceId, focus: { sourceId: source.id, serviceId } });
   }
 
   async function createWorkspace(name: string) {
@@ -146,6 +163,14 @@ export default function App() {
         <AppHeader
           page={page}
           workspaces={workspaces}
+          bell={
+            <NotificationBell
+              tasks={tasks}
+              notifications={notifications}
+              onOpenTasks={openTasks}
+              onOpenService={openService}
+            />
+          }
           onNavigate={navigate}
           onNewWorkspace={openNewWorkspace}
         />

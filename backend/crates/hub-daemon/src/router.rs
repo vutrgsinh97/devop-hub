@@ -6,7 +6,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::ApiError;
 use crate::info::Info;
-use crate::{App, events, folders, git, host, info, services, tasks, workspaces};
+use crate::{App, events, folders, git, host, info, notifications, services, tasks, workspaces};
 
 /// `port` is the one the router is served on.
 pub(crate) fn build(app: App, port: u16) -> Router {
@@ -56,6 +56,8 @@ pub(crate) fn build(app: App, port: u16) -> Router {
         .route("/services/{id}/logs", get(services::logs))
         .route("/runtime", get(services::runtime))
         .route("/events", get(events::stream))
+        .route("/notifications", get(notifications::list))
+        .route("/notifications/read", post(notifications::read))
         .route("/scan", post(folders::scan))
         .route("/find-repos", post(folders::find_repos))
         .route("/fs/dirs", get(folders::dirs))
@@ -66,6 +68,8 @@ pub(crate) fn build(app: App, port: u16) -> Router {
         .route("/tasks/cards/unhide", post(tasks::unhide_card))
         .route("/tasks/redmine/issues", get(tasks::issues))
         .route("/tasks/redmine/issues/{id}", get(tasks::issue))
+        .route("/tasks/redmine/issues/{id}/children", get(tasks::children))
+        .route("/tasks/redmine/search", get(tasks::search))
         .route(
             "/tasks/redmine/issues/{id}/notes/seen",
             post(tasks::notes_seen),

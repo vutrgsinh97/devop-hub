@@ -67,7 +67,12 @@
   activity rows) and Notes tab (user, 2026-12-07). Description and notes are rendered as Markdown
   (no raw HTML); images are shown as links, not loaded; only full web addresses open in a new tab
   (user, 2026-12-07).
+- Unread Redmine card (new notes by others or an unseen row): a blue dot before #id + title instead of a bold title
+  (user, 2026-12-08; GitLab rows unchanged for now).
 - Cards already listed get their issue info by a batched read (backfill); older notes count as read.
+- Redmine search (user, 2026-12-08): typing filters the saved cards (subject, number, parent's number and
+  subject; case and accents ignored). Enter asks Redmine itself: a number shows that issue and its children,
+  text searches subjects (50 last updated); subtasks open level by level. Nothing found is saved.
 - "Copy for agent" (cards and Redmine drawer) copies a short prompt (title, link, what is new) to the
   clipboard for the user to paste; it gives agents no access (user, 2026-12-07); marks nothing seen (default, accepted with the plan).
 - Auto refetch (user, 2026-12-07): only while the page is open, a source is refetched when its last
@@ -77,6 +82,18 @@
 - Known limits: devops-hub only reads (nothing is written to GitLab or Redmine); approvals
   are not tracked; Redmine @mentions are not covered; nothing is refetched or notified with the page
   closed. No notification for more notes on an unread Redmine issue, or maybe if marked seen mid-refetch.
+
+### Notification bell (user, 2026-12-08)
+- A bell in the top bar; badge = Tasks unseen + unread process events. Its menu lists one row per Tasks source with
+  news ("Redmine: 3 tin mới" → opens that tab) and one row per process event (→ marks it read, opens the service drawer);
+  "Đánh dấu đã đọc tất cả" for process events; "Không có thông báo" when empty; "Bật thông báo" while not yet answered.
+- Process events are recorded by the daemon even with the page closed: a service that exits on its own (not a Stop)
+  and a failed build (interrupted builds skipped). Kept in notifications.json (last 200, 7 days); SSE `notification`;
+  GET /api/notifications, POST /api/notifications/read.
+- macOS notification for each new process event while the page is open; clicking it marks it read and opens the drawer.
+- Known limits: no notification when a service adopted after a daemon restart dies (ends as Stopped), or when it dies
+  during a Build + Restart whose build succeeds; no macOS banner for an event that arrives while the event stream
+  reconnects (still in the bell); two open tabs may give two banners. No port-conflict detection.
 
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.

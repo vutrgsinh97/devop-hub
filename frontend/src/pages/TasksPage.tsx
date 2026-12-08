@@ -1,21 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import {
-  Bell,
-  Eye,
-  EyeOff,
-  Inbox,
-  Loader,
-  MessageSquare,
-  RefreshCw,
-  ServerOff,
-} from "lucide-react";
+import { Eye, EyeOff, Inbox, Loader, MessageSquare, RefreshCw, ServerOff } from "lucide-react";
 import { gitlabPrompt, redminePrompt } from "@/agentPrompt";
 import { CopyPromptButton } from "@/components/CopyPromptButton";
 import { EmptyState } from "@/components/EmptyState";
+import { EnableNotifications } from "@/components/EnableNotifications";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { FormError } from "@/components/FormError";
 import { PageHeading } from "@/components/PageHeading";
-import { RedmineDrawer } from "@/components/RedmineDrawer";
+import { RedmineDrawer, type DrawerIssue } from "@/components/RedmineDrawer";
+import { RedmineSearchResults } from "@/components/RedmineSearchResults";
 import { TaskItemRow } from "@/components/TaskItemRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,10 +26,16 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRequest } from "@/hooks/useRequest";
 import { taskSourceLabels, useRedmineIssues, useTaskItems, type Tasks } from "@/hooks/useTasks";
-import { notificationPermission } from "@/notifications";
 import { parentLabel } from "@/parentLabel";
+import { matchesSearch } from "@/redmineSearch";
 import { deadline, formatDate, timeAgo } from "@/taskTime";
-import type { ListedTaskItem, RedmineIssue, TaskSource, TaskSourceName } from "@/types";
+import type {
+  ListedTaskItem,
+  RedmineIssue,
+  RedmineIssueInfo,
+  TaskSource,
+  TaskSourceName,
+} from "@/types";
 
 /** Items of the same merge request or issue, which is their address without the anchor. */
 function groupItems(items: ListedTaskItem[]): [string, ListedTaskItem[]][] {
@@ -110,26 +109,28 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
   );
 }
 
-/** Shown until the user has answered: browsers ask only after a click. */
-function EnableNotifications() {
-  const [permission, setPermission] = useState(notificationPermission);
-  if (permission !== "default") return null;
-  const ask = () => void Notification.requestPermission().then(setPermission);
-  return (
-    <Button variant="outline" onClick={ask}>
-      <Bell />
-      Bật thông báo
-    </Button>
-  );
-}
-
 function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
   const [editing, setEditing] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
+  /** Redmine only: filters the saved cards while typed. */
+  const [search, setSearch] = useState("");
+  /** What Redmine itself was last asked; `run` makes the same text ask again. */
+  const [asked, setAsked] = useState<{ query: string; run: number }>();
   const switchId = useId();
   const configured = isConfigured(source);
   const name = source.source;
   const refetching = tasks.refetching.has(name);
+
+  function changeSearch(value: string) {
+    setSearch(value);
+    if (!value.trim()) setAsked(undefined);
+  }
+
+  function searchRedmine(event: FormEvent) {
+    event.preventDefault();
+    const query = search.trim();
+    if (query) setAsked((last) => ({ query, run: (last?.run ?? 0) + 1 }));
+  }
 
   // The card stays the first child, so that its own error survives the list appearing.
   return (
@@ -156,6 +157,21 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
                 : "Not refetched yet"}
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-3">
+              {name === "redmine" && (
+                <form role="search" onSubmit={searchRedmine} className="flex items-center gap-2">
+                  <Input
+                    type="search"
+                    aria-label="Search tickets"
+                    placeholder="Title or #number"
+                    className="w-56"
+                    value={search}
+                    onChange={(event) => changeSearch(event.target.value)}
+                  />
+                  <Button type="submit" variant="outline" disabled={!search.trim()}>
+                    Search Redmine
+                  </Button>
+                </form>
+              )}
               <div className="flex items-center gap-2">
                 <Switch id={switchId} checked={showHidden} onCheckedChange={setShowHidden} />
                 <Label htmlFor={switchId}>Show hidden</Label>
@@ -176,7 +192,13 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
           </div>
           <ErrorBanner message={tasks.errors[name] ?? source.lastError} />
           {name === "redmine" ? (
-            <IssueList server={source.url} includeHidden={showHidden} tasks={tasks} />
+            <IssueList
+              server={source.url}
+              includeHidden={showHidden}
+              search={search}
+              asked={asked}
+              tasks={tasks}
+            />
           ) : (
             <ItemList source={name} includeHidden={showHidden} tasks={tasks} />
           )}
@@ -257,29 +279,60 @@ interface IssueListProps {
   /** The saved Redmine address. */
   server: string | undefined;
   includeHidden: boolean;
+  search: string;
+  asked: { query: string; run: number } | undefined;
   tasks: Tasks;
 }
 
-function IssueList({ server, includeHidden, tasks }: IssueListProps) {
+/** The issue in the drawer; `found` is set when it was opened from the search results. */
+interface OpenIssue {
+  url: string;
+  found?: RedmineIssueInfo;
+}
+
+function IssueList({ server, includeHidden, search, asked, tasks }: IssueListProps) {
   const { data: issues, error } = useRedmineIssues(includeHidden, tasks.revision);
-  /** The address of the issue in the drawer. */
-  const [openUrl, setOpenUrl] = useState<string>();
+  // A search result may be a hidden card, which is saved too.
+  const { data: allIssues } = useRedmineIssues(true, tasks.revision);
+  const saved = new Map(allIssues?.map((issue) => [issue.url, issue]));
+  const [open, setOpen] = useState<OpenIssue>();
+  // Gets the focus back when the drawer closes.
+  const opener = useRef<HTMLElement>(null);
+
+  function openIssue(issue: OpenIssue, from: HTMLElement) {
+    opener.current = from;
+    setOpen(issue);
+  }
+
   // The drawer stays while the list loads again for another filter.
   const lastIssues = useRef(issues);
   if (issues) lastIssues.current = issues;
   // Once its card left the loaded list the issue is closed, so that it cannot come back alone.
-  if (openUrl && issues && !issues.some((issue) => issue.url === openUrl)) setOpenUrl(undefined);
+  if (open && !open.found && issues && !issues.some((issue) => issue.url === open.url)) {
+    setOpen(undefined);
+  }
+
+  function drawerIssue(): DrawerIssue | undefined {
+    if (!open) return undefined;
+    if (!open.found) return lastIssues.current?.find((issue) => issue.url === open.url);
+    const unsaved = { newNotes: 0, newNoteAuthors: [], hidden: false, items: [], unsaved: true };
+    return saved.get(open.url) ?? { ...open.found, ...unsaved };
+  }
 
   function list() {
     if (error) return <ErrorBanner message={error} />;
     if (!issues) return <p className="text-sm text-muted-foreground">Loading…</p>;
-    if (issues.length === 0) return <NothingNew />;
-    return issues.map((issue) => (
+    const matching = issues.filter((issue) => matchesSearch(issue, search));
+    if (matching.length === 0) {
+      if (!search.trim()) return <NothingNew />;
+      return <p className="text-sm text-muted-foreground">No matching tickets</p>;
+    }
+    return matching.map((issue) => (
       <IssueCard
         key={issue.url}
         issue={issue}
         tasks={tasks}
-        onOpen={() => setOpenUrl(issue.url)}
+        onOpen={(from) => openIssue({ url: issue.url }, from)}
       />
     ));
   }
@@ -287,12 +340,21 @@ function IssueList({ server, includeHidden, tasks }: IssueListProps) {
   return (
     <>
       {list()}
+      {asked && (
+        <RedmineSearchResults
+          key={asked.run}
+          query={asked.query}
+          saved={saved}
+          onOpen={(found, from) => openIssue({ url: found.url, found }, from)}
+        />
+      )}
       <RedmineDrawer
         // A card that left the list, by hiding it, closes its drawer.
-        issue={lastIssues.current?.find((issue) => issue.url === openUrl)}
+        issue={drawerIssue()}
         server={server}
         tasks={tasks}
-        onClose={() => setOpenUrl(undefined)}
+        opener={opener}
+        onClose={() => setOpen(undefined)}
       />
     </>
   );
@@ -307,7 +369,7 @@ function authorNames(authors: string[]): string {
 interface IssueCardProps {
   issue: RedmineIssue;
   tasks: Tasks;
-  onOpen: () => void;
+  onOpen: (opener: HTMLElement) => void;
 }
 
 function IssueCard({ issue, tasks, onOpen }: IssueCardProps) {
@@ -324,14 +386,16 @@ function IssueCard({ issue, tasks, onOpen }: IssueCardProps) {
               {parentLabel(parent)}
             </div>
           )}
-          <CardTitle className={unread ? "font-bold" : "font-normal"}>
+          <CardTitle className="flex items-start gap-2 font-normal">
+            {unread && <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />}
             {/* Its overlay makes the whole card open the drawer. */}
             <button
               type="button"
               data-issue-url={issue.url}
               className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
-              onClick={onOpen}
+              onClick={(event) => onOpen(event.currentTarget)}
             >
+              {unread && <span className="sr-only">Chưa đọc: </span>}
               #{issue.id} {issue.subject}
             </button>
           </CardTitle>

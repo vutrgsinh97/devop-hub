@@ -14,6 +14,8 @@ use crate::time::{format_utc, parse_rfc3339};
 use crate::{Error, FetchedIssue, IssueInfo, ItemKind, ParentIssue, Reread, Result, TaskItem};
 
 const PAGE: usize = 100;
+/// How many issues a search by subject gives.
+const SEARCH_LIMIT: usize = 50;
 /// How much of a description is kept.
 const DESCRIPTION_CHARS: usize = 500;
 /// The relations that make an issue mine. Redmine cannot OR them, so each is one query.
@@ -108,8 +110,8 @@ struct CurrentUser {
 }
 
 #[derive(Deserialize)]
-struct IssuePage {
-    issues: Vec<Issue>,
+struct IssuePage<T> {
+    issues: Vec<T>,
     total_count: usize,
 }
 
@@ -341,6 +343,57 @@ impl Redmine {
         })
     }
 
+    /// A number, with or without `#`, gives that issue and then its direct children;
+    /// other text gives the last changed issues with it in their subject. Not saved.
+    pub fn search(&self, query: &str) -> Result<Vec<IssueInfo>> {
+        let query = query.trim();
+        let listed = match issue_number(query) {
+            Some(id) => {
+                let mut found = self.by_ids::<Listed>(&[id])?;
+                found.extend(self.listed_children(id)?);
+                found
+            }
+            None => {
+                let page: ByIds<Listed> = self.get(&format!(
+                    "/issues.json?subject=~{}&status_id=*&sort=updated_on:desc\
+                     &limit={SEARCH_LIMIT}",
+                    encoded(query)
+                ))?;
+                page.issues
+            }
+        };
+        self.named_infos(listed)
+    }
+
+    /// The direct children of an issue. Not saved.
+    pub fn children(&self, id: u64) -> Result<Vec<IssueInfo>> {
+        self.named_infos(self.listed_children(id)?)
+    }
+
+    fn listed_children(&self, id: u64) -> Result<Vec<Listed>> {
+        let mut children = Vec::new();
+        loop {
+            let page: IssuePage<Listed> = self.get(&format!(
+                "/issues.json?parent_id={id}&status_id=*&limit={PAGE}&offset={}",
+                children.len()
+            ))?;
+            let empty = page.issues.is_empty();
+            children.extend(page.issues);
+            if empty || children.len() >= page.total_count {
+                return Ok(children);
+            }
+        }
+    }
+
+    fn named_infos(&self, listed: Vec<Listed>) -> Result<Vec<IssueInfo>> {
+        let mut found = listed
+            .into_iter()
+            .map(|listed| self.info(listed.issue, listed.fields))
+            .collect::<Result<Vec<_>>>()?;
+        self.name_parents(found.iter_mut().collect())?;
+        Ok(found)
+    }
+
     fn named_parent(&self, id: u64) -> Result<ParentIssue> {
         let known = self.known_parents.get(&id);
         if let Some(parent) = known.filter(|parent| parent.tracker.is_some()) {
@@ -499,7 +552,7 @@ impl Redmine {
         for relation in RELATIONS {
             let mut offset = 0;
             loop {
-                let page: IssuePage = self.get(&format!(
+                let page: IssuePage<Issue> = self.get(&format!(
                     "/issues.json?{relation}=me&status_id=*&updated_on={updated}\
                      &limit={PAGE}&offset={offset}"
                 ))?;
@@ -657,6 +710,29 @@ impl Source for Redmine {
             reread_authors,
         })
     }
+}
+
+/// The issue number a search asks for, if it is one.
+fn issue_number(query: &str) -> Option<u64> {
+    let digits = query.strip_prefix('#').unwrap_or(query);
+    // `parse` alone would also take a leading `+`.
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Percent-encodes a query value.
+fn encoded(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 fn excerpt(description: &str) -> Option<String> {

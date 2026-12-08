@@ -7,8 +7,10 @@ import type {
   GitStatuses,
   GitTarget,
   ListedTaskItem,
+  ProcessNotification,
   RedmineIssue,
   RedmineIssueDetails,
+  RedmineIssueInfo,
   SavedService,
   Service,
   ServiceAction,
@@ -253,6 +255,15 @@ export function stopWorkspace(workspaceId: string): Promise<StopResult> {
   return request("POST", `${workspacePath(workspaceId)}/stop`);
 }
 
+/** Newest first. */
+export function listNotifications(): Promise<ProcessNotification[]> {
+  return request("GET", "/api/notifications");
+}
+
+export function markNotificationsRead(which: { ids: string[] } | { all: true }): Promise<void> {
+  return request("POST", "/api/notifications/read", which);
+}
+
 export function listTaskSources(): Promise<TaskSource[]> {
   return request("GET", "/api/tasks/sources");
 }
@@ -279,6 +290,16 @@ export function unhideTaskCard(source: TaskSourceName, url: string): Promise<voi
 /** Read from Redmine every time. */
 export function getRedmineIssue(issueId: number): Promise<RedmineIssueDetails> {
   return request("GET", `/api/tasks/redmine/issues/${issueId}`);
+}
+
+/** A number gives that issue and its children, other text searches subjects. Not saved. */
+export function searchRedmine(query: string): Promise<RedmineIssueInfo[]> {
+  return request("GET", `/api/tasks/redmine/search?q=${encodeURIComponent(query)}`);
+}
+
+/** The direct children, read from Redmine every time. */
+export function listRedmineChildren(issueId: number): Promise<RedmineIssueInfo[]> {
+  return request("GET", `/api/tasks/redmine/issues/${issueId}/children`);
 }
 
 /** Marks the notes up to `noteId`, the newest one shown. */

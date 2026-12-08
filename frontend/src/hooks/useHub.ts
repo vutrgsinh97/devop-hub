@@ -4,6 +4,7 @@ import type { Runtimes } from "@/metrics";
 import type {
   EditedService,
   LogLine,
+  ProcessNotification,
   Service,
   ServiceAction,
   ServiceLog,
@@ -52,7 +53,11 @@ interface ActionErrorEvent {
   message: string;
 }
 
-export function useHub() {
+/** `onConnect` and `onNotification` must stay the same, or the stream is opened again. */
+export function useHub(
+  onConnect: () => void,
+  onNotification: (notification: ProcessNotification) => void,
+) {
   /** Undefined until the first successful load. */
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [runtimes, setRuntimes] = useState<Runtimes>({});
@@ -117,7 +122,9 @@ export function useHub() {
         setRuntimes(data.runtimes);
         // Workspaces may have changed while there was no stream.
         void refresh();
+        onConnect();
       });
+      on<ProcessNotification>("notification", onNotification);
       const setRuntime = ({ serviceId, runtime }: StatusEvent) =>
         setRuntimes((current) => ({ ...current, [serviceId]: runtime }));
       on<StatusEvent>("status", setRuntime);
@@ -152,7 +159,7 @@ export function useHub() {
       stream.close();
       window.clearTimeout(retry);
     };
-  }, [logServiceId, streamEpoch, notify, refresh]);
+  }, [logServiceId, streamEpoch, notify, refresh, onConnect, onNotification]);
 
   // There is no event for workspace changes made in another tab.
   useEffect(() => {

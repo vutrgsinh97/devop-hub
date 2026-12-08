@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Check, ExternalLink, Loader } from "lucide-react";
 import { redminePrompt } from "@/agentPrompt";
 import { CopyPromptButton } from "@/components/CopyPromptButton";
@@ -21,22 +21,32 @@ import { parentLabel } from "@/parentLabel";
 import { deadline, formatDate, timeAgo } from "@/taskTime";
 import type { RedmineIssue, RedmineIssueDetails, RedmineNote } from "@/types";
 
+/** `unsaved`: found by a search, so there is nothing to mark seen. */
+export type DrawerIssue = RedmineIssue & { unsaved?: boolean };
+
 interface RedmineDrawerProps {
   /** Missing: the drawer is closed. */
-  issue: RedmineIssue | undefined;
+  issue: DrawerIssue | undefined;
   /** The saved Redmine address. */
   server: string | undefined;
   tasks: Tasks;
+  /** The element the issue was last opened from. */
+  opener: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
 /** One issue beside the list, read from Redmine while it is open. */
-export function RedmineDrawer({ issue, server, tasks, onClose }: RedmineDrawerProps) {
+export function RedmineDrawer({ issue, server, tasks, opener, onClose }: RedmineDrawerProps) {
   // The content stays while the drawer slides out.
   const lastIssue = useRef(issue);
   if (issue) lastIssue.current = issue;
   const shown = issue ?? lastIssue.current;
   const drawer = usePageDrawer(() => {
+    // A card and a search result can share an address, so the element itself comes first.
+    if (opener.current?.isConnected) {
+      opener.current.focus();
+      return;
+    }
     if (!shown) return;
     const selector = `[data-issue-url="${CSS.escape(shown.url)}"]`;
     document.querySelector<HTMLElement>(selector)?.focus();
@@ -61,7 +71,7 @@ export function RedmineDrawer({ issue, server, tasks, onClose }: RedmineDrawerPr
 }
 
 interface DrawerBodyProps {
-  issue: RedmineIssue;
+  issue: DrawerIssue;
   live: boolean;
   tasks: Tasks;
 }
@@ -132,7 +142,11 @@ function DrawerBody({ issue, live, tasks }: DrawerBodyProps) {
             </TabsContent>
             <TabsContent value="notes">
               {details ? (
-                <Notes notes={details.notes} marking={marking} onMarkSeen={markNotesSeen} />
+                <Notes
+                  notes={details.notes}
+                  marking={marking}
+                  onMarkSeen={issue.unsaved ? undefined : markNotesSeen}
+                />
               ) : (
                 pending
               )}
@@ -218,8 +232,8 @@ function Details({ details, url }: { details: RedmineIssueDetails; url: string }
 interface NotesProps {
   notes: RedmineNote[];
   marking: boolean;
-  /** Takes the id of the newest note shown. */
-  onMarkSeen: (noteId: number) => void;
+  /** Takes the id of the newest note shown. Missing: nothing can be marked. */
+  onMarkSeen: ((noteId: number) => void) | undefined;
 }
 
 function Notes({ notes, marking, onMarkSeen }: NotesProps) {
@@ -246,16 +260,18 @@ function Notes({ notes, marking, onMarkSeen }: NotesProps) {
           ))}
         </ul>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        className="self-start"
-        disabled={marking || !notes.some((note) => note.isNew)}
-        onClick={() => onMarkSeen(Math.max(...notes.map((note) => note.id)))}
-      >
-        <Check />
-        Mark notes seen
-      </Button>
+      {onMarkSeen && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={marking || !notes.some((note) => note.isNew)}
+          onClick={() => onMarkSeen(Math.max(...notes.map((note) => note.id)))}
+        >
+          <Check />
+          Mark notes seen
+        </Button>
+      )}
     </>
   );
 }

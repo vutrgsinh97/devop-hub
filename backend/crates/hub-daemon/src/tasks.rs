@@ -8,8 +8,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use hub_tasks::{
-    Fetched, GitLab, GitLabConfig, IssueCard, IssueDetails, Redmine, RedmineConfig, Source,
-    SourceKind, TaskItem, check_token, now_ms,
+    Fetched, GitLab, GitLabConfig, IssueCard, IssueDetails, IssueInfo, Redmine, RedmineConfig,
+    Source, SourceKind, TaskItem, check_token, now_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -327,6 +327,41 @@ pub(crate) async fn issue(
         Ok(Json(redmine.details(id, seen)?))
     })
     .await
+}
+
+/// For reads that show issues and save nothing. May ask the Keychain.
+fn browsing_client(app: &App) -> ApiResult<Redmine> {
+    let (config, parents) = {
+        let store = app.tasks();
+        (store.configs().redmine.clone(), store.known_parents())
+    };
+    Ok(redmine_client(app, config)?.with_known_parents(parents))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Search {
+    #[serde(default)]
+    q: String,
+}
+
+/// Read from Redmine every time.
+pub(crate) async fn search(
+    State(app): State<App>,
+    ApiQuery(search): ApiQuery<Search>,
+) -> ApiResult<Json<Vec<IssueInfo>>> {
+    if search.q.trim().is_empty() {
+        return Err(ApiError::bad_request("q: expected text or an issue number"));
+    }
+    blocking(move || Ok(Json(browsing_client(&app)?.search(&search.q)?))).await
+}
+
+/// Read from Redmine every time.
+pub(crate) async fn children(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<IssueInfo>>> {
+    let id = issue_number(&id)?;
+    blocking(move || Ok(Json(browsing_client(&app)?.children(id)?))).await
 }
 
 #[derive(Deserialize)]

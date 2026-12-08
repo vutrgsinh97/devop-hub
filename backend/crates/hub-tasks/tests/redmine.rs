@@ -570,6 +570,103 @@ fn the_details_of_an_issue_are_read_with_or_without_the_optional_fields() {
     );
 }
 
+/// Issue 7, its 101 children in two pages, and one hit for any text. Parent 2 of issue 7
+/// is named when asked for.
+fn searchable(target: &str) -> (u16, Value) {
+    let child = |id: u64, parent: u64| {
+        let mut found = issue(id, OLD);
+        found["parent"] = json!({"id": parent});
+        found["tracker"] = json!({"id": 1, "name": "Task"});
+        found["status"] = json!({"id": 1, "name": "New"});
+        found["assigned_to"] = json!({"id": 1, "name": "An"});
+        found
+    };
+    let body = if target.contains("issue_id=7&") {
+        page(vec![child(7, 2)], 1)
+    } else if target.contains("issue_id=2&") {
+        page(vec![issue(2, OLD)], 1)
+    } else if target.contains("parent_id=7&") {
+        if target.ends_with("offset=0") {
+            page((100..200).map(|id| child(id, 7)).collect(), 101)
+        } else {
+            page(vec![child(200, 7)], 101)
+        }
+    } else if target.contains("subject=") {
+        page(vec![issue(9, OLD)], 300)
+    } else {
+        return fake(target);
+    };
+    (200, body)
+}
+
+fn targets(server: &Server) -> Vec<String> {
+    let requests = server.requests.lock().unwrap();
+    requests.iter().map(|(target, _)| target.clone()).collect()
+}
+
+#[test]
+fn a_number_is_searched_as_the_issue_followed_by_its_children() {
+    for query in ["7", " #7 "] {
+        let server = serve(searchable);
+        let found = client(&server.url).search(query).unwrap();
+
+        assert_eq!(found.len(), 102);
+        assert_eq!((found[0].id, found[1].id, found[101].id), (7, 100, 200));
+        assert_eq!(found[0].url, format!("{}/issues/7", server.url));
+        assert_eq!(found[0].parent.as_ref().unwrap().subject, "Issue 2");
+        assert_eq!(found[1].parent.as_ref().unwrap().subject, "Issue 7");
+        assert_eq!(found[1].status.as_deref(), Some("New"));
+        assert_eq!(found[1].assignee.as_deref(), Some("An"));
+        assert_eq!(
+            targets(&server),
+            [
+                "/issues.json?issue_id=7&status_id=*&limit=100",
+                "/issues.json?parent_id=7&status_id=*&limit=100&offset=0",
+                "/issues.json?parent_id=7&status_id=*&limit=100&offset=100",
+                "/issues.json?issue_id=2&status_id=*&limit=100",
+            ]
+        );
+    }
+}
+
+#[test]
+fn text_is_searched_in_subjects_with_its_characters_encoded() {
+    let server = serve(searchable);
+    let found = client(&server.url).search(" lỗi a&b=#1 +% ").unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, 9);
+    // One page only, whatever the total.
+    assert_eq!(
+        targets(&server),
+        [
+            "/issues.json?subject=~l%E1%BB%97i%20a%26b%3D%231%20%2B%25&status_id=*&sort=updated_on:desc&limit=50"
+        ]
+    );
+}
+
+#[test]
+fn all_pages_of_the_children_are_read() {
+    let server = serve(searchable);
+    let found = client(&server.url)
+        .with_known_parents(BTreeMap::from([(
+            7,
+            known_parent(7, "Known", Some("Epic")),
+        )]))
+        .children(7)
+        .unwrap();
+
+    assert_eq!(found.len(), 101);
+    assert_eq!(found[100].parent.as_ref().unwrap().subject, "Known");
+    assert_eq!(
+        targets(&server),
+        [
+            "/issues.json?parent_id=7&status_id=*&limit=100&offset=0",
+            "/issues.json?parent_id=7&status_id=*&limit=100&offset=100",
+        ]
+    );
+}
+
 #[test]
 fn refusals_are_explained_without_the_token() {
     for (status, expected) in [
