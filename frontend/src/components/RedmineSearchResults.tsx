@@ -107,7 +107,8 @@ function ResultRow({ issue, foundChildren, ...actions }: ResultRowProps) {
   );
 }
 
-function LoadedSubtasks({ issueId, ...actions }: RowActions & { issueId: number }) {
+/** The subtask tree of one issue, also shown under a saved card. */
+export function LoadedSubtasks({ issueId, ...actions }: RowActions & { issueId: number }) {
   const { data: children, error } = useRedmineChildren(issueId);
 
   if (error) return <ErrorBanner message={error} />;

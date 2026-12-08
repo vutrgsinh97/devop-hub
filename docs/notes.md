@@ -73,6 +73,8 @@
 - Redmine search (user, 2026-12-08): typing filters the saved cards (subject, number, parent's number and
   subject; case and accents ignored). Enter asks Redmine itself: a number shows that issue and its children,
   text searches subjects (50 last updated); subtasks open level by level. Nothing found is saved.
+- Subtasks under saved Redmine cards (user, 2026-12-08): ▸ reads them live, level by level; hidden on cards of a
+  previously connected server (user, 2026-12-08). Shown on every other card without prefetch (default, accepted with the plan).
 - "Copy for agent" (cards and Redmine drawer) copies a short prompt (title, link, what is new) to the
   clipboard for the user to paste; it gives agents no access (user, 2026-12-07); marks nothing seen (default, accepted with the plan).
 - Auto refetch (user, 2026-12-07): only while the page is open, a source is refetched when its last

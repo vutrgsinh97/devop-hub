@@ -1,5 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Eye, EyeOff, Inbox, Loader, MessageSquare, RefreshCw, ServerOff } from "lucide-react";
+import {
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Inbox,
+  Loader,
+  MessageSquare,
+  RefreshCw,
+  ServerOff,
+} from "lucide-react";
 import { gitlabPrompt, redminePrompt } from "@/agentPrompt";
 import { CopyPromptButton } from "@/components/CopyPromptButton";
 import { EmptyState } from "@/components/EmptyState";
@@ -8,7 +17,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { FormError } from "@/components/FormError";
 import { PageHeading } from "@/components/PageHeading";
 import { RedmineDrawer, type DrawerIssue } from "@/components/RedmineDrawer";
-import { RedmineSearchResults } from "@/components/RedmineSearchResults";
+import { LoadedSubtasks, RedmineSearchResults } from "@/components/RedmineSearchResults";
 import { TaskItemRow } from "@/components/TaskItemRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -349,7 +358,7 @@ interface IssueListProps {
   tasks: Tasks;
 }
 
-/** The issue in the drawer; `found` is set when it was opened from the search results. */
+/** The issue in the drawer; `found` is set when it was opened from a search result or subtask row. */
 interface OpenIssue {
   url: string;
   found?: RedmineIssueInfo;
@@ -363,10 +372,24 @@ function IssueList({ server, includeHidden, search, statuses, asked, tasks }: Is
   const [open, setOpen] = useState<OpenIssue>();
   // Gets the focus back when the drawer closes.
   const opener = useRef<HTMLElement>(null);
+  // Cards with open subtasks, kept here because a card unmounts while the list loads or is filtered.
+  const [expandedCards, setExpandedCards] = useState<ReadonlySet<string>>(new Set<string>());
+
+  function toggleSubtasks(url: string) {
+    setExpandedCards((current) => {
+      const next = new Set(current);
+      if (!next.delete(url)) next.add(url);
+      return next;
+    });
+  }
 
   function openIssue(issue: OpenIssue, from: HTMLElement) {
     opener.current = from;
     setOpen(issue);
+  }
+
+  function openFound(found: RedmineIssueInfo, from: HTMLElement) {
+    openIssue({ url: found.url, found }, from);
   }
 
   // The drawer stays while the list loads again for another filter.
@@ -402,6 +425,12 @@ function IssueList({ server, includeHidden, search, statuses, asked, tasks }: Is
         issue={issue}
         tasks={tasks}
         onOpen={(from) => openIssue({ url: issue.url }, from)}
+        saved={saved}
+        // Only the server that is connected now can be asked, as in the drawer.
+        live={issue.url === `${server}/issues/${issue.id}`}
+        expanded={expandedCards.has(issue.url)}
+        onToggle={() => toggleSubtasks(issue.url)}
+        onOpenSubtask={openFound}
       />
     ));
   }
@@ -414,7 +443,7 @@ function IssueList({ server, includeHidden, search, statuses, asked, tasks }: Is
           key={asked.run}
           query={asked.query}
           saved={saved}
-          onOpen={(found, from) => openIssue({ url: found.url, found }, from)}
+          onOpen={openFound}
         />
       )}
       <RedmineDrawer
@@ -439,65 +468,110 @@ interface IssueCardProps {
   issue: RedmineIssue;
   tasks: Tasks;
   onOpen: (opener: HTMLElement) => void;
+  /** The saved cards by address, hidden ones too. */
+  saved: ReadonlyMap<string, RedmineIssue>;
+  /** Whether the card is of the connected server, so its subtasks can be asked for. */
+  live: boolean;
+  /** Whether the subtasks are shown. */
+  expanded: boolean;
+  onToggle: () => void;
+  onOpenSubtask: (issue: RedmineIssueInfo, opener: HTMLElement) => void;
 }
 
-function IssueCard({ issue, tasks, onOpen }: IssueCardProps) {
+function IssueCard({
+  issue,
+  tasks,
+  onOpen,
+  saved,
+  live,
+  expanded,
+  onToggle,
+  onOpenSubtask,
+}: IssueCardProps) {
   const { parent, status, dueDate, newNotes, newNoteAuthors } = issue;
   const unread = newNotes > 0 || issue.items.some((item) => !item.seenAt);
   const due = dueDate ? deadline(dueDate) : undefined;
 
+  // The subtasks stay outside the card, whose overlay would cover them.
   return (
-    <Card size="sm" className="relative shrink-0 hover:bg-muted/50">
-      <CardHeader className="[overflow-wrap:anywhere]">
-        <div className="flex min-w-0 flex-col gap-1">
-          {parent && (
-            <div className="text-muted-foreground">
-              {parentLabel(parent)}
-            </div>
-          )}
-          <CardTitle className="flex items-start gap-2 font-normal">
-            {unread && <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />}
-            {/* Its overlay makes the whole card open the drawer. */}
-            <button
-              type="button"
-              data-issue-url={issue.url}
-              className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
-              onClick={(event) => onOpen(event.currentTarget)}
-            >
-              {unread && <span className="sr-only">Chưa đọc: </span>}
-              #{issue.id} {issue.subject}
-            </button>
-          </CardTitle>
-          {(status || due) && (
-            <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-              {status && <Badge variant="secondary">{status}</Badge>}
-              {status && due && <span aria-hidden>·</span>}
-              {dueDate && due && (
-                <span className={due.past ? "text-destructive" : undefined}>
-                  Due {formatDate(dueDate).slice(0, 5)} ({due.distance})
-                </span>
+    <div className="flex shrink-0 flex-col gap-1">
+      <Card size="sm" className="relative hover:bg-muted/50">
+        <CardHeader className="[overflow-wrap:anywhere]">
+          <div className="flex min-w-0 items-start gap-2">
+            {live ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                // Above the overlay of the title button.
+                className="relative z-10 -my-1"
+                aria-expanded={expanded}
+                aria-label={`Subtasks of #${issue.id}`}
+                onClick={onToggle}
+              >
+                <ChevronRight className={expanded ? "rotate-90" : undefined} />
+              </Button>
+            ) : (
+              // Keeps the text in line with the cards that have the button.
+              <span aria-hidden className="w-7 shrink-0" />
+            )}
+            <div className="flex min-w-0 flex-col gap-1">
+              {parent && (
+                <div className="text-muted-foreground">
+                  {parentLabel(parent)}
+                </div>
+              )}
+              <CardTitle className="flex items-start gap-2 font-normal">
+                {unread && (
+                  <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
+                )}
+                {/* Its overlay makes the whole card open the drawer. */}
+                <button
+                  type="button"
+                  data-issue-url={issue.url}
+                  className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+                  onClick={(event) => onOpen(event.currentTarget)}
+                >
+                  {unread && <span className="sr-only">Chưa đọc: </span>}
+                  #{issue.id} {issue.subject}
+                </button>
+              </CardTitle>
+              {(status || due) && (
+                <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                  {status && <Badge variant="secondary">{status}</Badge>}
+                  {status && due && <span aria-hidden>·</span>}
+                  {dueDate && due && (
+                    <span className={due.past ? "text-destructive" : undefined}>
+                      Due {formatDate(dueDate).slice(0, 5)} ({due.distance})
+                    </span>
+                  )}
+                </div>
+              )}
+              {newNotes > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <MessageSquare aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <span>
+                    {newNotes} note mới
+                    {newNoteAuthors.length > 0 && ` · ${authorNames(newNoteAuthors)}`}
+                  </span>
+                </div>
               )}
             </div>
-          )}
-          {newNotes > 0 && (
-            <div className="flex items-center gap-1.5">
-              <MessageSquare aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span>
-                {newNotes} note mới
-                {newNoteAuthors.length > 0 && ` · ${authorNames(newNoteAuthors)}`}
-              </span>
-            </div>
-          )}
+          </div>
+          <CardAction className="relative flex gap-1">
+            <CopyPromptButton text={redminePrompt(issue)} />
+            <HideButton
+              hidden={issue.hidden}
+              onClick={() => void tasks.setCardHidden("redmine", issue.url, !issue.hidden)}
+            />
+          </CardAction>
+        </CardHeader>
+      </Card>
+      {live && expanded && (
+        <div className="pl-6">
+          <LoadedSubtasks issueId={issue.id} saved={saved} onOpen={onOpenSubtask} />
         </div>
-        <CardAction className="relative flex gap-1">
-          <CopyPromptButton text={redminePrompt(issue)} />
-          <HideButton
-            hidden={issue.hidden}
-            onClick={() => void tasks.setCardHidden("redmine", issue.url, !issue.hidden)}
-          />
-        </CardAction>
-      </CardHeader>
-    </Card>
+      )}
+    </div>
   );
 }
 
