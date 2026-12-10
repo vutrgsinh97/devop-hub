@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use hub_tasks::{
     Error, Fetched, FetchedIssue, GitLabConfig, HIDDEN_FILE, ISSUES_FILE, ITEMS_FILE, IssueInfo,
-    ItemKind, MrSnapshot, ParentIssue, RedmineConfig, Reread, SOURCES_FILE, Snapshots, SourceKind,
-    TaskItem, TaskStore, now_ms,
+    ItemKind, MrRoles, MrSnapshot, ParentIssue, RedmineConfig, Reread, SOURCES_FILE, Snapshots,
+    SourceKind, TaskItem, TaskStore, now_ms,
 };
 
 fn item(id: &str, source: SourceKind, occurred_at: u64) -> TaskItem {
@@ -21,6 +21,7 @@ fn item(id: &str, source: SourceKind, occurred_at: u64) -> TaskItem {
         url: "https://example.test/1".to_owned(),
         project: "group/project".to_owned(),
         actor: Some("An".to_owned()),
+        role: None,
         occurred_at,
         seen_at: None,
     }
@@ -33,6 +34,7 @@ fn fetched(items: Vec<TaskItem>) -> Fetched {
         MrSnapshot {
             user_notes_count: 2,
             pipeline: None,
+            roles: BTreeSet::new(),
         },
     );
     Fetched {
@@ -729,12 +731,29 @@ fn broken_or_unknown_files_are_errors() {
 }
 
 #[test]
+fn settings_saved_without_roles_watch_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(SOURCES_FILE);
+    let saved = r#"{"version": 1, "gitlab": {"enabled": true, "host": "gitlab.test"}}"#;
+    fs::write(&file, saved).unwrap();
+    let mut store = TaskStore::load(dir.path()).unwrap();
+    assert_eq!(store.configs().gitlab.roles, MrRoles::default());
+
+    let mut gitlab = store.configs().gitlab.clone();
+    gitlab.roles.reviewer = false;
+    store.set_gitlab(gitlab.clone()).unwrap();
+    let store = TaskStore::load(dir.path()).unwrap();
+    assert_eq!(store.configs().gitlab, gitlab);
+}
+
+#[test]
 fn settings_are_checked_saved_and_a_new_address_starts_over() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = TaskStore::load(dir.path()).unwrap();
     let gitlab = |host: &str| GitLabConfig {
         enabled: true,
         host: host.to_owned(),
+        roles: MrRoles::default(),
     };
     let redmine = |url: &str| RedmineConfig {
         enabled: true,

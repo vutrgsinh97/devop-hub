@@ -9,6 +9,7 @@ import type {
   GitTarget,
   Job,
   ListedTaskItem,
+  MrRoles,
   ProcessNotification,
   RedmineIssue,
   RedmineIssueDetails,
@@ -379,7 +380,10 @@ export function markAllTaskItemsSeen(source: TaskSourceName): Promise<void> {
   return request("POST", "/api/tasks/items/seen-all", { source });
 }
 
-export type TaskSourceSettings = { enabled: boolean } & ({ host: string } | { url: string });
+export type TaskSourceSettings = { enabled: boolean } & (
+  | { host: string; roles: MrRoles }
+  | { url: string }
+);
 
 export function saveTaskSource(
   source: TaskSourceName,

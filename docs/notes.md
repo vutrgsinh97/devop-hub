@@ -56,6 +56,9 @@
   back when a new row (or, for Redmine, a new note) arrives. "Show hidden" lists hidden cards with Unhide.
 - GitLab through the logged-in glab CLI: new comments on my MRs (not my own, not system notes) and the
   pipeline status of my open MRs (head pipeline passed, failed or canceled) (user, 2026-12-07).
+  "My MRs" are open ones only (drafts included) where I am author, reviewer or assignee; pipeline rows for
+  every role (user, 2026-12-10). One "Review requested" row when an MR newly lists me as reviewer; the roles
+  can be switched off in the GitLab settings, all on by default; news rows only, no MR list (user, 2026-12-10).
 - Redmine through an API token kept in the macOS Keychain: issues I am assigned to, wrote or watch:
   new issues (not ones I created), status changes (not my own changes), and an older issue newly
   assigned to me ("Assigned to you"). Comments are not listed as rows: a card shows "N note mới" and

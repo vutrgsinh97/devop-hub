@@ -1,7 +1,7 @@
 //! GitLab through the `glab` command, which holds the login. Only `glab api` GET requests
 //! are ever run.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -16,8 +16,10 @@ use nix::unistd::Pid;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::sources::{Fetched, MrSnapshot, PipelineSnapshot, Snapshots, Source, SourceKind};
-use crate::time::{format_utc, now_ms, parse_rfc3339};
+use crate::sources::{
+    Fetched, MrRole, MrRoles, MrSnapshot, PipelineSnapshot, Snapshots, Source, SourceKind,
+};
+use crate::time::{now_ms, parse_rfc3339};
 use crate::{Error, ItemKind, Result, TaskItem};
 
 /// The longest part of glab's own error output that is passed on.
@@ -54,6 +56,7 @@ impl Glab {
 pub struct GitLab {
     glab: Glab,
     host: String,
+    roles: MrRoles,
 }
 
 #[derive(Deserialize)]
@@ -69,12 +72,14 @@ struct MergeRequest {
     iid: u64,
     project_id: u64,
     title: String,
-    state: String,
     #[serde(default)]
     user_notes_count: u64,
     updated_at: String,
     web_url: String,
     references: Option<References>,
+    /// Not in the answer: which of my lists it was on.
+    #[serde(skip)]
+    roles: BTreeSet<MrRole>,
 }
 
 /// What only the answer for a single merge request has.
@@ -125,6 +130,7 @@ impl MergeRequest {
             url: self.web_url.clone(),
             project,
             actor: None,
+            role: self.roles.first().copied(),
             occurred_at,
             seen_at: None,
         }
@@ -136,7 +142,47 @@ impl GitLab {
         Self {
             glab,
             host: host.into(),
+            roles: MrRoles::default(),
         }
+    }
+
+    pub fn with_roles(mut self, roles: MrRoles) -> Self {
+        self.roles = roles;
+        self
+    }
+
+    /// The open merge requests of every watched role, each once.
+    fn watched(&self, me: &str) -> Result<Vec<MergeRequest>> {
+        let lists = [
+            (
+                self.roles.author,
+                MrRole::Author,
+                "scope=created_by_me".to_owned(),
+            ),
+            (
+                self.roles.reviewer,
+                MrRole::Reviewer,
+                format!("scope=all&reviewer_username={me}"),
+            ),
+            (
+                self.roles.assignee,
+                MrRole::Assignee,
+                "scope=assigned_to_me".to_owned(),
+            ),
+        ];
+        let mut watched: Vec<MergeRequest> = Vec::new();
+        let mut places = HashMap::new();
+        for (_, role, filter) in lists.into_iter().filter(|(on, ..)| *on) {
+            let path = format!("merge_requests?{filter}&state=opened&per_page=100");
+            for mr in self.list::<MergeRequest>(&path)? {
+                let place = *places.entry(mr.id).or_insert_with(|| {
+                    watched.push(mr);
+                    watched.len() - 1
+                });
+                watched[place].roles.insert(role);
+            }
+        }
+        Ok(watched)
     }
 
     fn username(&self) -> Result<String> {
@@ -284,39 +330,54 @@ impl Source for GitLab {
     fn refetch(&self, since: u64, previous: &Snapshots) -> Result<Fetched> {
         let started = now_ms();
         let me = self.username()?;
-        let query = format!("state=all&updated_after={}&per_page=100", format_utc(since));
-        let mut mine: Vec<MergeRequest> =
-            self.list(&format!("merge_requests?scope=created_by_me&{query}"))?;
-        // An open one may change (comments, its pipeline) without a newer `updated_at`,
-        // so all of them are compared.
-        let open: Vec<MergeRequest> =
-            self.list("merge_requests?scope=created_by_me&state=opened&per_page=100")?;
-        let listed: HashSet<u64> = mine.iter().map(|mr| mr.id).collect();
-        mine.extend(open.into_iter().filter(|mr| !listed.contains(&mr.id)));
+        // All open ones, as one may change (comments, its pipeline) without a newer
+        // `updated_at`.
+        let watched = self.watched(&me)?;
 
         let mut items = Vec::new();
         let mut snapshots = previous.clone();
+        // One that left my review list is news again if it comes back.
+        if self.roles.reviewer {
+            for snapshot in snapshots.merge_requests.values_mut() {
+                snapshot.roles.remove(&MrRole::Reviewer);
+            }
+        }
 
-        for mr in &mine {
-            let mut pipeline = previous
-                .merge_requests
-                .get(&mr.id)
-                .and_then(|before| before.pipeline.clone());
-            if mr.state == "opened" {
-                let (now, item) = self.pipeline(mr, pipeline.as_ref(), since, started)?;
-                pipeline = now;
-                items.extend(item);
+        for mr in &watched {
+            let before = previous.merge_requests.get(&mr.id);
+            let was_reviewer =
+                before.is_some_and(|before| before.roles.contains(&MrRole::Reviewer));
+            if mr.roles.contains(&MrRole::Reviewer) && !was_reviewer {
+                // The time of the request is not in the list. It is part of the id, so
+                // that a later request for the same one is a row of its own.
+                let id = format!("gitlab:review:{}:{}:{started}", self.host, mr.id);
+                let mut item = mr.item(id, ItemKind::Review, "Review requested".into(), started);
+                item.role = Some(MrRole::Reviewer);
+                items.push(item);
+            }
+            let (pipeline, item) = self.pipeline(
+                mr,
+                before.and_then(|before| before.pipeline.as_ref()),
+                since,
+                started,
+            )?;
+            items.extend(item);
+            let mut roles = mr.roles.clone();
+            // Not asked while it is off, so what was known stays.
+            if !self.roles.reviewer && was_reviewer {
+                roles.insert(MrRole::Reviewer);
             }
             snapshots.merge_requests.insert(
                 mr.id,
                 MrSnapshot {
                     user_notes_count: mr.user_notes_count,
                     pipeline,
+                    roles,
                 },
             );
         }
 
-        for mr in &mine {
+        for mr in &watched {
             // Both signs, as it is not documented that a comment moves `updated_at`.
             let recounted = previous
                 .merge_requests

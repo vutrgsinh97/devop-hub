@@ -5,7 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hub_tasks::{Error, GitLab, Glab, ItemKind, Snapshots, Source, TaskItem, now_ms};
+use hub_tasks::{
+    Error, GitLab, Glab, ItemKind, MrRole, MrRoles, Snapshots, Source, TaskItem, now_ms,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -21,7 +23,8 @@ for path; do :; done
 case "$path" in
   user) cat "$dir/user.json" ;;
   *"scope=created_by_me&state=opened"*) cat "$dir/open.json" ;;
-  *scope=created_by_me*) cat "$dir/created.json" ;;
+  *"scope=all&reviewer_username=me&state=opened"*) cat "$dir/review.json" ;;
+  *"scope=assigned_to_me&state=opened"*) cat "$dir/assigned.json" ;;
   projects/1/merge_requests/*/notes*) cat "$dir/notes.json" ;;
   projects/1/merge_requests/*)
     [ -e "$dir/mr_${path##*/}.fail" ] && { echo "glab: 403 Forbidden" >&2; exit 1; }
@@ -42,7 +45,7 @@ impl Fake {
         fs::write(fake.program(), script).unwrap();
         fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o755)).unwrap();
         fake.answer("user", json!({"username": "me", "name": "Me"}));
-        for name in ["created", "open", "notes"] {
+        for name in ["open", "review", "assigned", "notes"] {
             fake.answer(name, json!([]));
         }
         fake
@@ -96,7 +99,7 @@ fn reasons(items: &[TaskItem]) -> Vec<&str> {
 #[test]
 fn comments_are_news_but_my_own_and_system_notes_are_not() {
     let fake = Fake::new(SCRIPT);
-    fake.answer("created", json!([mr(1, "opened", 4)]));
+    fake.answer("open", json!([mr(1, "opened", 4)]));
     fake.answer(
         "notes",
         json!([
@@ -141,11 +144,125 @@ fn comments_are_news_but_my_own_and_system_notes_are_not() {
             "{line}"
         );
     }
-    assert!(calls.contains(
-        "merge_requests?scope=created_by_me&state=all&updated_after=2023-11-14T22:13:20Z&per_page=100"
-    ));
-    assert!(calls.contains("merge_requests?scope=created_by_me&state=opened&per_page=100 "));
-    assert!(!calls.contains("reviews_for_me"), "{calls}");
+    for filter in [
+        "scope=created_by_me",
+        "scope=all&reviewer_username=me",
+        "scope=assigned_to_me",
+    ] {
+        let path = format!("merge_requests?{filter}&state=opened&per_page=100 ");
+        assert!(calls.contains(&path), "{path}: {calls}");
+    }
+    // Merged and closed ones are not read.
+    assert!(!calls.contains("state=all"), "{calls}");
+    assert!(!calls.contains("updated_after"), "{calls}");
+}
+
+#[test]
+fn a_merge_request_to_review_gets_a_request_a_pipeline_and_comment_rows() {
+    let fake = Fake::new(SCRIPT);
+    let client = fake.client();
+    fake.answer("review", json!([mr(1, "opened", 1)]));
+    fake.answer("notes", json!([note(101, "an", false, NEW)]));
+    fake.pipeline(1, 7, "failed", Some(NEW));
+
+    let first = client.refetch(SINCE, &Snapshots::default()).unwrap();
+    assert_eq!(
+        reasons(&first.items),
+        ["Review requested", "Pipeline failed", "New comment by AN"]
+    );
+    let request = &first.items[0];
+    assert_eq!(request.kind, ItemKind::Review);
+    assert_eq!(request.url, "https://gitlab.test/g/p/-/merge_requests/1");
+    assert!(
+        first
+            .items
+            .iter()
+            .all(|item| item.role == Some(MrRole::Reviewer))
+    );
+
+    fake.answer("notes", json!([]));
+    let second = client.refetch(SINCE, &first.snapshots).unwrap();
+    assert!(second.items.is_empty());
+}
+
+#[test]
+fn a_review_request_is_news_again_only_after_it_was_taken_away() {
+    let fake = Fake::new(SCRIPT);
+    let client = fake.client();
+    fake.answer("open", json!([mr(1, "opened", 0)]));
+    let first = client.refetch(SINCE, &Snapshots::default()).unwrap();
+    assert!(first.items.is_empty());
+
+    fake.answer("review", json!([mr(1, "opened", 0)]));
+    let asked = client.refetch(SINCE, &first.snapshots).unwrap();
+    assert_eq!(reasons(&asked.items), ["Review requested"]);
+    assert_eq!(asked.items[0].role, Some(MrRole::Reviewer));
+    assert_eq!(asked.snapshots.merge_requests.len(), 1);
+
+    // Off, it is not asked and nothing is forgotten.
+    let off = fake.client().with_roles(MrRoles {
+        reviewer: false,
+        ..MrRoles::default()
+    });
+    let unasked = off.refetch(SINCE, &asked.snapshots).unwrap();
+    let on_again = client.refetch(SINCE, &unasked.snapshots).unwrap();
+    assert!(on_again.items.is_empty());
+
+    // Also for one that is on no list for a while.
+    fake.answer("open", json!([]));
+    fake.answer("review", json!([]));
+    let gone = client.refetch(SINCE, &on_again.snapshots).unwrap();
+    fake.answer("review", json!([mr(1, "opened", 0)]));
+    let back = client.refetch(SINCE, &gone.snapshots).unwrap();
+    assert_eq!(reasons(&back.items), ["Review requested"]);
+}
+
+#[test]
+fn a_merge_request_on_several_lists_is_read_once() {
+    let fake = Fake::new(SCRIPT);
+    for list in ["open", "assigned"] {
+        fake.answer(list, json!([mr(1, "opened", 0)]));
+    }
+    fake.answer("review", json!([mr(1, "opened", 0), mr(3, "opened", 0)]));
+    fake.pipeline(1, 7, "success", Some(NEW));
+    fake.pipeline(3, 8, "success", Some(NEW));
+
+    let fetched = fake.client().refetch(SINCE, &Snapshots::default()).unwrap();
+    assert_eq!(
+        reasons(&fetched.items),
+        [
+            "Review requested",
+            "Pipeline passed",
+            "Review requested",
+            "Pipeline passed"
+        ]
+    );
+    // The request is tagged as such; other rows of my own one as authored.
+    assert_eq!(fetched.items[0].role, Some(MrRole::Reviewer));
+    assert_eq!(fetched.items[1].role, Some(MrRole::Author));
+    assert_eq!(
+        fetched.snapshots.merge_requests[&1].roles,
+        [MrRole::Author, MrRole::Reviewer, MrRole::Assignee].into()
+    );
+}
+
+#[test]
+fn a_role_that_is_off_is_not_asked_for() {
+    let fake = Fake::new(SCRIPT);
+    fake.answer("assigned", json!([mr(1, "opened", 0)]));
+    fake.pipeline(1, 7, "failed", Some(NEW));
+    let client = fake.client().with_roles(MrRoles {
+        author: false,
+        reviewer: false,
+        assignee: true,
+    });
+
+    let fetched = client.refetch(SINCE, &Snapshots::default()).unwrap();
+    assert_eq!(reasons(&fetched.items), ["Pipeline failed"]);
+    assert_eq!(fetched.items[0].role, Some(MrRole::Assignee));
+    let calls = fake.calls();
+    assert!(!calls.contains("created_by_me"), "{calls}");
+    assert!(!calls.contains("reviewer_username"), "{calls}");
 }
 
 #[test]
@@ -327,33 +444,15 @@ fn an_answer_without_a_head_pipeline_keeps_what_was_known() {
 }
 
 #[test]
-fn only_open_merge_requests_are_asked_for_their_pipeline() {
-    let fake = Fake::new(SCRIPT);
-    fake.answer(
-        "created",
-        json!([mr(1, "merged", 0), mr(3, "closed", 0), mr(4, "opened", 0)]),
-    );
-    fake.client().refetch(SINCE, &Snapshots::default()).unwrap();
-
-    let calls = fake.calls();
-    let asked: Vec<&str> = calls
-        .lines()
-        .filter_map(|line| line.split(' ').find(|word| word.starts_with("projects/")))
-        .filter(|path| !path.contains("/notes"))
-        .collect();
-    assert_eq!(asked, ["projects/1/merge_requests/40"]);
-}
-
-#[test]
 fn a_changed_note_count_reads_the_notes_even_without_a_newer_time() {
     let fake = Fake::new(SCRIPT);
     let client = fake.client();
     let after_all = 4_000_000_000_000;
-    fake.answer("created", json!([mr(1, "opened", 1)]));
+    fake.answer("open", json!([mr(1, "opened", 1)]));
     let before = client.refetch(after_all, &Snapshots::default()).unwrap();
     assert!(!fake.calls().contains("/notes"));
 
-    fake.answer("created", json!([mr(1, "opened", 2)]));
+    fake.answer("open", json!([mr(1, "opened", 2)]));
     client.refetch(after_all, &before.snapshots).unwrap();
     assert!(
         fake.calls()

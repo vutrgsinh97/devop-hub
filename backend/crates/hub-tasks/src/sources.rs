@@ -1,7 +1,7 @@
 //! The places news comes from: their saved settings, which hold no secrets, and what a
 //! refetch of one returns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,11 +36,42 @@ impl SourceKind {
     }
 }
 
+/// What I am to a merge request. The order is the one a row is tagged by when I am more
+/// than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MrRole {
+    Author,
+    Reviewer,
+    Assignee,
+}
+
+/// Whose open merge requests are watched. All by default, also for settings saved before
+/// this could be chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MrRoles {
+    pub author: bool,
+    pub reviewer: bool,
+    pub assignee: bool,
+}
+
+impl Default for MrRoles {
+    fn default() -> Self {
+        Self {
+            author: true,
+            reviewer: true,
+            assignee: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitLabConfig {
     pub enabled: bool,
     pub host: String,
+    pub roles: MrRoles,
 }
 
 impl GitLabConfig {
@@ -109,6 +140,9 @@ pub struct MrSnapshot {
     /// The head pipeline; `None` until one was read.
     #[serde(default)]
     pub pipeline: Option<PipelineSnapshot>,
+    /// A review request is news only when `Reviewer` was not here before.
+    #[serde(default)]
+    pub roles: BTreeSet<MrRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

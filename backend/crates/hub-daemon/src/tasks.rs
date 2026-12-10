@@ -8,8 +8,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use hub_tasks::{
-    Fetched, GitLab, GitLabConfig, IssueCard, IssueDetails, IssueInfo, Redmine, RedmineConfig,
-    Source, SourceKind, TaskItem, check_token, now_ms,
+    Fetched, GitLab, GitLabConfig, IssueCard, IssueDetails, IssueInfo, MrRoles, Redmine,
+    RedmineConfig, Source, SourceKind, TaskItem, check_token, now_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,9 @@ pub(crate) struct SourceView {
     /// GitLab only.
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<String>,
+    /// GitLab only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    roles: Option<MrRoles>,
     /// Redmine only, like `token_set`. The token itself is never sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
@@ -83,6 +86,7 @@ fn view(app: &App, source: SourceKind) -> SourceView {
             store.unseen(source),
         )
     };
+    let roles = (source == SourceKind::Gitlab).then_some(configs.gitlab.roles);
     let (enabled, host, url, token_set, unreadable) = match source {
         SourceKind::Gitlab => (
             configs.gitlab.enabled,
@@ -110,6 +114,7 @@ fn view(app: &App, source: SourceKind) -> SourceView {
         source,
         enabled,
         host,
+        roles,
         url,
         token_set,
         last_refetch_at,
@@ -145,6 +150,8 @@ pub(crate) struct Settings {
     #[serde(default)]
     host: String,
     #[serde(default)]
+    roles: MrRoles,
+    #[serde(default)]
     url: String,
 }
 
@@ -162,6 +169,7 @@ pub(crate) async fn configure(
             SourceKind::Gitlab => app.tasks().set_gitlab(GitLabConfig {
                 enabled,
                 host: settings.host,
+                roles: settings.roles,
             })?,
             SourceKind::Redmine => app.tasks().set_redmine(RedmineConfig {
                 enabled,
@@ -273,7 +281,8 @@ fn fetch(app: &App, source: SourceKind, now: u64) -> ApiResult<Fetched> {
             if !configs.gitlab.enabled {
                 return Err(not_enabled(source));
             }
-            Box::new(GitLab::new(app.glab.clone(), configs.gitlab.host))
+            let gitlab = configs.gitlab;
+            Box::new(GitLab::new(app.glab.clone(), gitlab.host).with_roles(gitlab.roles))
         }
         SourceKind::Redmine => Box::new(
             redmine_client(app, configs.redmine)?

@@ -20,7 +20,7 @@ pub use issues::{
 pub use items::{ITEMS_FILE, ItemKind, TaskItem, TaskStore};
 pub use redmine::{IssueDetails, Note, Redmine, check_token};
 pub use sources::{
-    Fetched, GitLabConfig, MrSnapshot, PipelineSnapshot, RedmineConfig, SOURCES_FILE, Snapshots,
-    Source, SourceConfigs, SourceKind,
+    Fetched, GitLabConfig, MrRole, MrRoles, MrSnapshot, PipelineSnapshot, RedmineConfig,
+    SOURCES_FILE, Snapshots, Source, SourceConfigs, SourceKind,
 };
 pub use time::now_ms;

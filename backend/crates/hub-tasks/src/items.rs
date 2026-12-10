@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::hidden::{HIDDEN_FILE, Hidden, card_url};
 use crate::issues::{ISSUES_FILE, Issues, issue_url};
 use crate::sources::{
-    Fetched, GitLabConfig, RedmineConfig, SOURCES_FILE, Snapshots, SourceConfigs, SourceKind,
+    Fetched, GitLabConfig, MrRole, RedmineConfig, SOURCES_FILE, Snapshots, SourceConfigs,
+    SourceKind,
 };
 use crate::time::now_ms;
 use crate::{Error, IssueCard, ParentIssue, Reread, Result};
@@ -50,6 +51,9 @@ pub struct TaskItem {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// GitLab only: what I am to the merge request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<MrRole>,
     pub occurred_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_at: Option<u64>,

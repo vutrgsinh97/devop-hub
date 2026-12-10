@@ -48,11 +48,21 @@ import { matchesSearch } from "@/redmineSearch";
 import { deadline, formatDate, timeAgo } from "@/taskTime";
 import type {
   ListedTaskItem,
+  MrRole,
+  MrRoles,
   RedmineIssue,
   RedmineIssueInfo,
   TaskSource,
   TaskSourceName,
 } from "@/types";
+
+const mrRoleLabels: Record<MrRole, string> = {
+  author: "Author",
+  reviewer: "Reviewer",
+  assignee: "Assignee",
+};
+
+const allMrRoles: MrRoles = { author: true, reviewer: true, assignee: true };
 
 /** Items of the same merge request or issue, which is their address without the anchor. */
 function groupItems(items: ListedTaskItem[]): [string, ListedTaskItem[]][] {
@@ -346,11 +356,16 @@ function ItemList({ source, includeHidden, tasks }: ItemListProps) {
   return groupItems(listed).map(([page, group]) => {
     // The newest item has the current title.
     const [latest] = group;
+    // Rows saved before roles were read have none.
+    const role = group.find((item) => item.role)?.role;
     return (
       <Card key={page} size="sm" className="shrink-0">
         <CardHeader>
           <CardTitle className="[overflow-wrap:anywhere]">{latest?.title}</CardTitle>
-          <CardDescription>{latest?.project}</CardDescription>
+          <CardDescription className="flex flex-wrap items-center gap-2">
+            {latest?.project}
+            {role && <Badge variant="secondary">{mrRoleLabels[role]}</Badge>}
+          </CardDescription>
           <CardAction className="flex gap-1">
             <CopyPromptButton text={gitlabPrompt(page, group)} />
             <HideButton
@@ -642,6 +657,7 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
   const redmine = source.source === "redmine";
   const [address, setAddress] = useState((redmine ? source.url : source.host) ?? "");
   const [token, setToken] = useState("");
+  const [roles, setRoles] = useState(source.roles ?? allMrRoles);
   const { busy, error, run } = useRequest();
   const addressId = useId();
   const tokenId = useId();
@@ -655,7 +671,9 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
   function submit(event: FormEvent) {
     event.preventDefault();
     const value = address.trim();
-    const settings = redmine ? { enabled: true, url: value } : { enabled: true, host: value };
+    const settings = redmine
+      ? { enabled: true, url: value }
+      : { enabled: true, host: value, roles };
     void run(
       () => tasks.saveSource(source.source, settings, token.trim() || undefined),
       () => {
@@ -692,6 +710,25 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
               </p>
             )}
           </div>
+          {!redmine && (
+            <fieldset className="grid gap-1.5">
+              <legend className="mb-1.5 text-sm font-medium">
+                Open merge requests where I am
+              </legend>
+              <div className="flex flex-wrap gap-4">
+                {(Object.keys(mrRoleLabels) as MrRole[]).map((role) => (
+                  <label key={role} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={roles[role]}
+                      onChange={(event) => setRoles({ ...roles, [role]: event.target.checked })}
+                    />
+                    {mrRoleLabels[role]}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           {redmine && (
             <div className="grid gap-1.5">
               <Label htmlFor={tokenId}>API token</Label>

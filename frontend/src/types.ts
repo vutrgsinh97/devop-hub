@@ -188,12 +188,20 @@ export interface WorktreeListing {
 
 export type TaskSourceName = "gitlab" | "redmine";
 
+/** What I am to a GitLab merge request. */
+export type MrRole = "author" | "reviewer" | "assignee";
+
+/** Whose open merge requests are watched. */
+export type MrRoles = Record<MrRole, boolean>;
+
 /** A source of the Tasks menu: its settings and the state of its news. */
 export interface TaskSource {
   source: TaskSourceName;
   enabled: boolean;
   /** GitLab only. */
   host?: string;
+  /** GitLab only. */
+  roles?: MrRoles;
   /** Redmine only, like `tokenSet`. The token itself is never sent back. */
   url?: string;
   tokenSet?: boolean;
@@ -213,6 +221,8 @@ export interface TaskItem {
   url: string;
   project: string;
   actor?: string;
+  /** GitLab only. */
+  role?: MrRole;
   occurredAt: number;
   seenAt?: number;
 }

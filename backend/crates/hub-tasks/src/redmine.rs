@@ -603,6 +603,7 @@ impl Source for Redmine {
                 url: url.clone(),
                 project: issue.project.name.clone(),
                 actor: Some(actor.to_owned()),
+                role: None,
                 occurred_at,
                 seen_at: None,
             };

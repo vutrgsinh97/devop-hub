@@ -173,7 +173,10 @@ async fn gitlab_news_stay_until_seen_and_a_failed_refetch_keeps_the_cursor() {
     let sources = daemon.get("/sources").await;
     assert_eq!(
         sources[0],
-        json!({"source": "gitlab", "enabled": false, "host": "", "unseen": 0})
+        json!({
+            "source": "gitlab", "enabled": false, "host": "", "unseen": 0,
+            "roles": {"author": true, "reviewer": true, "assignee": true},
+        })
     );
     assert_eq!(
         sources[1],
@@ -215,6 +218,28 @@ async fn gitlab_news_stay_until_seen_and_a_failed_refetch_keeps_the_cursor() {
         .call(Method::POST, "/items/seen-all", Some(body))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gitlab_roles_are_saved_and_a_role_that_is_off_is_not_read() {
+    let daemon = Daemon::start().await;
+    let roles = json!({"author": false, "reviewer": true, "assignee": false});
+    let body = json!({"enabled": true, "host": "gitlab.test", "roles": roles});
+    let (status, view) = daemon
+        .call(Method::PUT, "/sources/gitlab", Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["roles"], roles);
+    assert_eq!(daemon.get("/sources").await[0]["roles"], roles);
+
+    // The only merge request of the fake is one I wrote.
+    let (_, body) = daemon.refetch("gitlab").await;
+    assert_eq!(body, json!({"newItems": 0}));
+
+    daemon.enable_gitlab().await;
+    let (_, body) = daemon.refetch("gitlab").await;
+    assert_eq!(body, json!({"newItems": 1}));
+    assert_eq!(daemon.get("/items").await[0]["role"], "author");
 }
 
 #[tokio::test(flavor = "multi_thread")]
