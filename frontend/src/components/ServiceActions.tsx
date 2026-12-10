@@ -1,4 +1,4 @@
-import type { ComponentProps, MouseEvent } from "react";
+import { useState, type ComponentProps, type MouseEvent } from "react";
 import {
   ChevronDown,
   Hammer,
@@ -11,6 +11,14 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -18,7 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { usePressLock } from "@/hooks/usePressLock";
 import { cn } from "@/lib/utils";
-import { actionLabels, canRunAction, isActive } from "@/serviceActions";
+import { actionLabels, canRunAction, heldText, isActive } from "@/serviceActions";
 import type { Service, ServiceAction, ServiceRuntime } from "@/types";
 
 const icons: Record<ServiceAction, LucideIcon> = {
@@ -29,11 +37,14 @@ const icons: Record<ServiceAction, LucideIcon> = {
   buildRestart: RefreshCw,
 };
 
-/** The two controls of a service: Run and Build, or Stop and Restart once it has a process. */
+/**
+ * The two controls of a service: Run and Build, or Stop and Restart once it has a process.
+ * One that a job holds always offers Stop.
+ */
 function controlsOf(runtime: ServiceRuntime) {
   const { state } = runtime.status;
   const active = isActive(runtime) || state === "starting" || state === "stopping";
-  const primary: ServiceAction = active ? "stop" : "run";
+  const primary: ServiceAction = active || runtime.heldBy ? "stop" : "run";
   // A build leaves the process alone, so a running service that builds shows Build, not Restart.
   const secondary: ServiceAction = active && state !== "building" ? "restart" : "build";
   let busy: ServiceAction | undefined;
@@ -68,11 +79,27 @@ export function ServiceActions({
   const menu: ServiceAction[] =
     secondary === "restart" ? ["restart", "build", "buildRestart"] : ["build", "buildRestart"];
   const optionsLabel = `${actionLabels[secondary]} options`;
+  const { heldBy } = runtime;
+  /** The tooltip: why a held service cannot do it, or else the action itself. */
+  const hint = (action: ServiceAction, label: string) =>
+    heldBy && action !== "stop" ? heldText(heldBy) : label;
+  // Stopping a held service fails its job, so it is asked first. The question goes away
+  // if that job lets go of the service, or the service is already stopping.
+  const [confirmingJob, setConfirmingJob] = useState<string>();
+  const confirming = heldBy !== undefined && confirmingJob === heldBy.jobId && can("stop");
   // Run and Stop take each other's place: a second click or Enter, or one aimed at the control
   // that was just replaced, must not undo what happened.
   const ownLock = usePressLock(primary);
   const locked = ownLock.locked || Boolean(listLock?.locked);
   const canPress = (action: ServiceAction) => can(action) && !(locked && action === primary);
+
+  function perform(action: ServiceAction) {
+    if (action === primary) {
+      ownLock.lock();
+      listLock?.lock();
+    }
+    onAction(service, action);
+  }
 
   function actionButton(
     action: ServiceAction,
@@ -83,7 +110,7 @@ export function ServiceActions({
     const label = actionLabels[action];
     return (
       // The title is on a wrapper: a disabled button gets no pointer events, so no tooltip.
-      <span className="flex" title={label}>
+      <span className="flex" title={hint(action, label)}>
         <Button
           size="sm"
           variant={variant}
@@ -92,11 +119,8 @@ export function ServiceActions({
           disabled={!canPress(action)}
           onClick={(event) => {
             keepFromRow(event);
-            if (action === primary) {
-              ownLock.lock();
-              listLock?.lock();
-            }
-            onAction(service, action);
+            if (action === "stop" && heldBy) setConfirmingJob(heldBy.jobId);
+            else perform(action);
           }}
         >
           <Icon className={cn(action === busy && "animate-spin")} />
@@ -124,7 +148,7 @@ export function ServiceActions({
         {actionButton(secondary, "neutral", "rounded-r-none border-border")}
         {/* Not modal, like the "…" menu: the rest of the page stays usable. */}
         <DropdownMenu modal={false}>
-          <span className="flex" title={optionsLabel}>
+          <span className="flex" title={hint(secondary, optionsLabel)}>
             <DropdownMenuTrigger asChild>
               <Button
                 size="icon-sm"
@@ -147,7 +171,7 @@ export function ServiceActions({
                 <DropdownMenuItem
                   key={action}
                   aria-label={`${label} ${name}`}
-                  title={label}
+                  title={hint(action, label)}
                   disabled={!can(action)}
                   onSelect={() => onAction(service, action)}
                 >
@@ -158,6 +182,33 @@ export function ServiceActions({
             })}
           </DropdownMenuContent>
         </DropdownMenu>
+      </div>
+      {/* Portalled like the menu, so its clicks must be kept from the row too. */}
+      <div className="contents" onClick={keepFromRow}>
+        <Dialog open={confirming} onOpenChange={(open) => !open && setConfirmingJob(undefined)}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="break-all">Stop {name}?</DialogTitle>
+              <DialogDescription>
+                This fails job #{heldBy?.ticket}; the service stays stopped
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirmingJob(undefined)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setConfirmingJob(undefined);
+                  perform("stop");
+                }}
+              >
+                Stop
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     </div>
   );

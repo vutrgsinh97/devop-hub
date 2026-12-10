@@ -9,6 +9,8 @@ export type Page =
   | { kind: "workspace"; workspaceId: string; focus?: Focus }
   | { kind: "logs" }
   | { kind: "worktrees" }
+  /** `jobId`: the job to bring into view. */
+  | { kind: "queue"; jobId?: string }
   | { kind: "settings" };
 
 /** What the workspace page should open and select, e.g. after a search. */

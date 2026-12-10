@@ -16,9 +16,12 @@ Rules for agents working in this repo.
   `git fetch` followed by `git worktree add` of a new folder (no force), triggered by an API
   call, which agents may make; and a guarded `git worktree remove` triggered by the user or an
   API call. No other Git writes.
-- The hub may link `node_modules` and copy ignored `.env*` files into worktrees it made (and,
-  later, into run folders), without overwriting. It may also append the link paths to the
-  repo's local `.git/info/exclude` (append only). No Git writes beyond those listed.
+- The hub may link `node_modules` and copy ignored `.env*` files into worktrees it made,
+  without overwriting. It may also append the link paths to the repo's local
+  `.git/info/exclude` (append only). No Git writes beyond those listed.
+- Jobs: agents may start and stop services only through jobs (`/api/jobs`). The hub runs
+  `rsync` into run folders (`_run/<repo folder>`) only. There it links `node_modules`, or, if the folder has a
+  `pnpm-lock.yaml`, runs `pnpm install --offline --frozen-lockfile` (in run folders only).
 - glab runs only in hub-tasks, GET requests only. Nothing is written to GitLab or Redmine.
 - The app's own API has no token; source secrets are kept only in the macOS Keychain.
 - Tests never reach a real GitLab or Redmine server or the real Keychain.

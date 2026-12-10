@@ -8,8 +8,9 @@ use hub_core::{Service, ServiceStatus, Source, Workspace};
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiJson, ApiResult, blocking};
+use crate::services::require_not_held;
 use crate::views::{SourceView, WorkspaceView};
-use crate::{App, shared_env, views};
+use crate::{App, jobs, shared_env, views};
 
 #[derive(Deserialize)]
 pub(crate) struct Name {
@@ -44,7 +45,9 @@ pub(crate) async fn remove(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    blocking(move || {
+    let removing = app.clone();
+    let removed = blocking(move || {
+        let app = removing;
         let _changing = app.secret_changes();
         // The secrets go before the workspace: if the Keychain refuses, the workspace
         // stays and removing it can be tried again. Nothing of it can be started in the
@@ -60,9 +63,13 @@ pub(crate) async fn remove(
             shared_env::delete_secret(&app, &id, key)?;
         }
         app.registry().remove(&id)?;
+        jobs::cancel_waiting(&app, &id);
         Ok(StatusCode::NO_CONTENT)
     })
-    .await
+    .await;
+    // A job that was passed over during a removal that failed has its turn now.
+    jobs::pump(&app);
+    removed
 }
 
 fn require_idle_workspace(app: &App, workspace: Option<&Workspace>) -> ApiResult<()> {
@@ -70,6 +77,25 @@ fn require_idle_workspace(app: &App, workspace: Option<&Workspace>) -> ApiResult
         .into_iter()
         .flat_map(|workspace| &workspace.sources);
     require_idle(app, sources.flat_map(|source| &source.services))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Approval {
+    needs_approval: bool,
+}
+
+/// Whether jobs of the workspace wait for the user's approval. Jobs already waiting for
+/// it stay as they are.
+pub(crate) async fn set_approval(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<Approval>,
+) -> ApiResult<Json<WorkspaceView>> {
+    let workspace = app
+        .registry()
+        .set_needs_approval(&id, body.needs_approval)?;
+    Ok(Json(views::workspace(&app, workspace).await?))
 }
 
 pub(crate) async fn add_source(
@@ -132,8 +158,12 @@ pub(crate) fn is_idle(app: &App, service_id: &str) -> bool {
     )
 }
 
-/// Refuses unless every service is idle.
+/// Refuses unless every service is idle and held by no job.
 fn require_idle<'a>(app: &App, services: impl IntoIterator<Item = &'a Service>) -> ApiResult<()> {
+    let services: Vec<&Service> = services.into_iter().collect();
+    for service in &services {
+        require_not_held(app, &service.id)?;
+    }
     let busy: Vec<String> = services
         .into_iter()
         .filter(|service| !is_idle(app, &service.id))

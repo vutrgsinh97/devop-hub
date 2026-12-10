@@ -107,6 +107,10 @@ impl Daemon {
             ui_dir: dir.path().join("ui"),
             supervisor: hub_supervisor::Config::default(),
             git_timeouts: hub_git::Timeouts::default(),
+            job_timeout: hub_daemon::JOB_TIMEOUT,
+            build_timeout: hub_daemon::BUILD_TIMEOUT,
+            pnpm: "/nonexistent/pnpm".into(),
+            install_timeout: hub_daemon::INSTALL_TIMEOUT,
             tasks: TaskOptions {
                 glab: Glab::new(glab, Duration::from_secs(20)),
                 secrets: secrets.clone(),

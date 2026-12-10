@@ -22,6 +22,7 @@ const pageTitles: Record<Exclude<Page["kind"], "workspace">, string> = {
   workspaces: "Workspaces",
   logs: "Logs",
   worktrees: "Worktrees",
+  queue: "Queue",
   settings: "Settings",
 };
 

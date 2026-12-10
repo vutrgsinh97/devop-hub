@@ -19,8 +19,8 @@ use serde_json::Value;
 use crate::App;
 use crate::error::{ApiError, ApiJson, ApiResult, blocking};
 use crate::records::Record;
-use crate::setup;
 use crate::workspaces::is_idle;
+use crate::{jobs, setup};
 
 /// Folders agents name `_wt-<ticket>` or `_wt-<ticket>-<suffix>`.
 const TICKET_PREFIX: &str = "_wt-";
@@ -99,16 +99,16 @@ pub(crate) struct Remove {
     path: PathBuf,
 }
 
-struct Repo {
+pub(crate) struct Repo {
     root: PathBuf,
     from_source: bool,
     watched: bool,
-    worktrees: hub_git::Result<Vec<Worktree>>,
+    pub(crate) worktrees: hub_git::Result<Vec<Worktree>>,
 }
 
 /// The repositories of all sources and their services and of the watched folders, each
 /// once, ordered by the folder of the main worktree.
-async fn repos(app: &App) -> ApiResult<Vec<Repo>> {
+pub(crate) async fn repos(app: &App) -> ApiResult<Vec<Repo>> {
     let folders: Vec<PathBuf> = {
         let registry = app.registry();
         let sources = registry
@@ -294,7 +294,10 @@ async fn view(
     let remove_blocked = if !worktree.is_main && !busy.is_empty() {
         Some(busy_message(&busy))
     } else {
-        inspection.refusal.map(|refusal| refusal.to_string())
+        let used = (!worktree.is_main)
+            .then(|| jobs::worktree_user(app, &folder))
+            .flatten();
+        used.or_else(|| inspection.refusal.map(|refusal| refusal.to_string()))
     };
     let ticket = ticket(&worktree, record.as_ref());
     WorktreeView {
@@ -393,7 +396,21 @@ pub(crate) struct Ready {
     setup: Vec<setup::Step>,
 }
 
-fn requested_ticket(value: &Value) -> ApiResult<u64> {
+/// The label of an agent; an empty one is none.
+pub(crate) fn checked_agent(agent: Option<String>) -> ApiResult<Option<String>> {
+    let agent = agent.filter(|agent| !agent.is_empty());
+    if agent
+        .as_ref()
+        .is_some_and(|agent| agent.chars().count() > AGENT_LABEL_LIMIT)
+    {
+        return Err(ApiError::bad_request(format!(
+            "the agent label is longer than {AGENT_LABEL_LIMIT} characters"
+        )));
+    }
+    Ok(agent)
+}
+
+pub(crate) fn requested_ticket(value: &Value) -> ApiResult<u64> {
     match value {
         Value::String(digits) => number(digits),
         other => other.as_u64(),
@@ -408,15 +425,7 @@ pub(crate) async fn create(
     ApiJson(body): ApiJson<Create>,
 ) -> ApiResult<(StatusCode, Json<Ready>)> {
     let ticket = requested_ticket(&body.ticket)?;
-    let agent = body.agent.filter(|agent| !agent.is_empty());
-    if agent
-        .as_ref()
-        .is_some_and(|agent| agent.chars().count() > AGENT_LABEL_LIMIT)
-    {
-        return Err(ApiError::bad_request(format!(
-            "the agent label is longer than {AGENT_LABEL_LIMIT} characters"
-        )));
-    }
+    let agent = checked_agent(body.agent)?;
     let unknown = || {
         ApiError::not_found(format!(
             "not the main worktree of a known repository: {}",
@@ -483,7 +492,18 @@ pub(crate) async fn create(
         };
         // Before the view, whose status then covers what was added.
         let setup = if with_setup {
-            setup::run(&app.git, &main, &worktree.path).await?
+            let mut steps = setup::run(&app.git, &main, &worktree.path).await?;
+            if status == StatusCode::OK {
+                let before: Vec<PathBuf> = record
+                    .links
+                    .iter()
+                    .filter(|link| !steps.iter().any(|step| step.linked() == Some(link)))
+                    .cloned()
+                    .collect();
+                let again = setup::exclude_again(&app.git, &main, &worktree.path, &before);
+                steps.extend(again.await);
+            }
+            steps
         } else {
             Vec::new()
         };
@@ -685,6 +705,9 @@ pub(crate) async fn remove(
             let busy = busy_services(&app, &registry, &folder);
             if !busy.is_empty() {
                 return Err(ApiError::refused(busy_message(&busy)));
+            }
+            if let Some(used) = jobs::worktree_user(&app, &folder) {
+                return Err(ApiError::refused(used));
             }
             app.begin_worktree_removal(&folder)?
         };

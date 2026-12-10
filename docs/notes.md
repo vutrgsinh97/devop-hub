@@ -162,7 +162,7 @@ curl -sS -X POST http://127.0.0.1:7788/api/worktrees \
 
 ### Worktrees (stage 3a)
 One worktree per ticket, ready to work in (user, 2026-12-10, accepted with the plan). The job queue for build and UI
-checks is stage 3b, not built yet.
+checks is "Jobs (stage 3b)" below.
 - `POST /api/worktrees` with `{repo, ticket, base, branch?, agent?, setup?}` gets or creates. If the hub made a worktree
   for the same repo and ticket and git still lists it, it answers 200 with it, in the same shape as the 201: nothing is
   fetched or added, and `base`, `branch` and `agent` of the request are not applied (user, 2026-12-10, accepted with the
@@ -201,13 +201,72 @@ checks is stage 3b, not built yet.
 - Accepted (user, 2026-12-10, review r3 R7): once a `node_modules` path is in `info/exclude`, Remove also deletes a
   link, file or folder there that the hub did not make (a link's target is kept), as with other ignored files.
   Something else than the hub's own link at a recorded link path refuses Remove and names the path.
-- Later, in stage 3b (user, 2026-12-10, review r3 R9): an exclude line that failed or is missing is not written again
-  yet.
+- Since stage 3b (user, 2026-12-10, review r3 R9): a 200 with setup writes a missing exclude line of a recorded link
+  again.
+
+### Jobs (stage 3b)
+Build, run and UI checks of a ticket wait in a queue; lint and typecheck run freely in the worktree.
+
+Decisions (user, 2026-12-10, locked with the plan):
+- `POST /api/jobs {workspaceId, ticket, agent?, kind: "run"|"build", repos: [{repo, worktree}], services?}`. `repo` is
+  the main worktree, `worktree` the ticket's worktree of it. Without `services`: every saved service whose folder is in
+  a listed repository. Also `GET /api/jobs?workspaceId=`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/wait` (answers
+  when the job is `ready` or over, else after at most 10 min), `POST /api/jobs/{id}/done|cancel|approve` and
+  `/reject {reason}`.
+- States: `awaiting_approval`, `queued`, `preparing`, `ready`, `ending`, then `done`, `failed`, `rejected`,
+  `cancelled` or `timed_out`.
+- One job at a time per workspace, first come first served. Approval switch per workspace, on by default
+  (`PUT /api/workspaces/{id}/approval {needsApproval}`). A job waiting for approval is also in the notification bell.
+- Run folder per repository: `<parent of the main worktree>/_run/<main folder name>`. The ticket's worktree is copied
+  into it, never copying or deleting `.git`, `node_modules`, `.next`, `target`, `build`, `dist`.
+- `node_modules` of a run folder: if it has `pnpm-lock.yaml` at its root, the hub runs
+  `pnpm install --offline --frozen-lockfile` there after the copy, on every job, with `COREPACK_ENABLE_NETWORK=0`, and
+  removes the `node_modules` links earlier jobs left (never their targets) (user, 2026-12-10). Without that lockfile,
+  `node_modules` is linked from the main worktree.
+  Facts (tester, 2026-12-10, `sales-web-app`, Next 16.4.6): with a linked `node_modules` Turbopack answered 500; after
+  the offline install it answered 200. First install 29.6 s (670 packages, none downloaded), rerun 0.6 s.
+- Only files whose content differs are copied (`rsync -r -l -p --checksum --delete`), without their times, so a copied
+  file is newer than earlier build output and is built again (user, 2026-12-10).
+- Each job service is built and started from the same folder inside the run folder, with the same command and env, so
+  the same port. `run`: the shared copy is stopped if it runs, then build, then run; `ready` when all run. `build`:
+  build only, and the job ends by itself with the results.
+- A `build` job does not stop or restart the shared copies; only `run` does (user, 2026-12-10).
+- Each build of a job may take 20 min; past that the hub stops it and the job is `failed`. Cancel stops a running
+  build too (user, 2026-12-10).
+- At the end (done, cancel, 30 min after `ready`, or a failure) the job's services are stopped and the shared copies
+  that ran before are started again; then the next job.
+- A held service shows which job holds it; run, restart and build by hand are refused. Stop is allowed and fails the
+  job.
+- A service the user stopped with Stop or Stop workspace is not started again at the job's end; the job's other
+  services are restored as before (user, 2026-12-10).
+- Daemon restart: a job past `queued` is `failed` ("daemon restarted") and shared copies are not started again; queued
+  and awaiting jobs stay.
+
+Technical defaults (coder's choice, not asked of the user):
+- A build job leaves out services without a build command, builds all the others even after a failure, and is `failed`
+  if any build failed. A build that is stopped for taking too long ends the job at once.
+- A build the hub stopped counts as interrupted, not as a failed build, so the bell says nothing of it.
+- Cancel does not stop a build started by hand before the job: the job ends without waiting for it.
+- A job service that exits on its own fails its job.
+- Two jobs of different workspaces that share a repository do not run at once, as they would share its run folder.
+- Nothing is copied into a run folder that is a link or a checkout.
+- A folder of the run folder that stands where the ticket has a link is deleted before the copy.
+- The install may take 10 min; a failed one fails the job with pnpm's last lines, before any shared copy is stopped.
+  pnpm is run with the login shell, gets no service or workspace env, and its output is kept in
+  `logs/<job id>.log` in the data folder, lines with a credential left out.
+- After a daemon restart the hub stops what the failed job had started from the run folder; no job begins until then.
+- Stop and Stop workspace also fail a job while it builds the service, or before the service has a process. A shared
+  copy stopped by hand while a `build` job builds it is stopped once that build is ended.
+- A job's final state counts even if `jobs.json` cannot be written then.
+- The last 20 finished jobs of each workspace are kept, in `jobs.json` in the data folder.
+- A job keeps its worktree from being removed until it is over. A workspace with a job under way cannot be removed;
+  removing one cancels its waiting jobs.
 
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
   No Git writes by agents. Changed by Worktrees (stage 2) above: agents may create and remove worktrees through the
-  API, which runs `git fetch`, `git worktree add` and `git worktree remove` (user, 2026-12-08).
+  API, which runs `git fetch`, `git worktree add` and `git worktree remove` (user, 2026-12-08). Changed by Jobs (stage
+  3b) above: agents may start and stop services, through jobs only (user, 2026-12-10).
 - BACKLOG (user, 2026-12-07). Research on a chat box using the local Claude login: reports/devops-hub/active/2026-12-07-v003-agent-chat/.
 
 ### Later (user picks the order)

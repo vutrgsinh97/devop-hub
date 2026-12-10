@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api/client";
 import { showNotification } from "@/notifications";
 import { processNotificationText } from "@/processNotificationText";
-import type { ProcessNotification } from "@/types";
+import type { Job, ProcessNotification } from "@/types";
 
 /**
  * The process events of the bell, newest first. The event stream drives it: `reload` when it
- * (re)connects and `receive` for each new event, which is also shown as a macOS notification.
+ * (re)connects, `receive` for each new event, which is also shown as a macOS notification, and
+ * `jobChanged` for each change of a job.
  */
 export function useNotifications(onOpen: (notification: ProcessNotification) => void) {
   const [items, setItems] = useState<ProcessNotification[]>([]);
@@ -59,12 +60,30 @@ export function useNotifications(onOpen: (notification: ProcessNotification) => 
     [reload, markRead],
   );
 
+  const latestItems = useRef(items);
+  useEffect(() => {
+    latestItems.current = items;
+  });
+
+  /** A job that no longer waits for approval leaves nothing to do about its event. */
+  const jobChanged = useCallback(
+    (job: Job) => {
+      if (job.state === "awaiting_approval") return;
+      const ids = latestItems.current
+        .filter((item) => item.jobId === job.id && item.readAt === null)
+        .map((item) => item.id);
+      if (ids.length > 0) void markRead({ ids });
+    },
+    [markRead],
+  );
+
   return {
     items,
     unread: items.filter((item) => item.readAt === null).length,
     reload,
     receive,
     markRead,
+    jobChanged,
   };
 }
 

@@ -7,6 +7,7 @@ import type {
   GitStatus,
   GitStatuses,
   GitTarget,
+  Job,
   ListedTaskItem,
   ProcessNotification,
   RedmineIssue,
@@ -297,6 +298,23 @@ export async function saveWatchedRepos(repos: string[]): Promise<string[]> {
 
 export function stopWorkspace(workspaceId: string): Promise<StopResult> {
   return request("POST", `${workspacePath(workspaceId)}/stop`);
+}
+
+/** Oldest first, which is the order of the queue. */
+export function listJobs(workspaceId: string): Promise<Job[]> {
+  return request("GET", `/api/jobs?workspaceId=${encodeURIComponent(workspaceId)}`);
+}
+
+export function actOnJob(jobId: string, action: "approve" | "cancel"): Promise<Job> {
+  return request("POST", `/api/jobs/${encodeURIComponent(jobId)}/${action}`);
+}
+
+export function rejectJob(jobId: string, reason: string): Promise<Job> {
+  return request("POST", `/api/jobs/${encodeURIComponent(jobId)}/reject`, { reason });
+}
+
+export function setNeedsApproval(workspaceId: string, needsApproval: boolean): Promise<Workspace> {
+  return request("PUT", `${workspacePath(workspaceId)}/approval`, { needsApproval });
 }
 
 /** Newest first. */

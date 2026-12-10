@@ -71,6 +71,8 @@ struct Entry {
     cleaning: bool,
     /// The running build command.
     build: Option<ProcId>,
+    /// The running build was asked to stop.
+    build_stopped: bool,
     ports: Vec<u16>,
     cpu_percent: f32,
     ram_mb: u64,
@@ -309,6 +311,25 @@ impl Supervisor {
     /// Runs the build command and waits for it. The service process is not touched.
     pub async fn build(&self, service: &Service) -> Result<BuildResult> {
         self.start_build(service, Action::Build).await
+    }
+
+    /// Ends the process tree of the running build, which then counts as interrupted. The
+    /// service process is not touched. Nothing happens without a build.
+    pub async fn stop_build(&self, service_id: &str) -> Result<()> {
+        require_safe_id(service_id)?;
+        let build = {
+            let mut table = self.inner.table();
+            let Some(entry) = table.get_mut(service_id) else {
+                return Ok(());
+            };
+            let Some(build) = entry.build else {
+                return Ok(());
+            };
+            entry.build_stopped = true;
+            build
+        };
+        let inner = self.inner.clone();
+        tokio::spawn(async move { inner.terminate(build).await.map(drop) }).await?
     }
 
     /// Builds and, only if that succeeds, restarts the service, or runs it if it was not
@@ -556,13 +577,20 @@ impl Inner {
             table.entry(service.id.clone()).or_default().build = None;
             self.save_state(&table);
             let entry = table.entry(service.id.clone()).or_default();
-            let result = match outcome {
+            let stopped = std::mem::take(&mut entry.build_stopped);
+            let mut result = match outcome {
                 Ok(result) => result,
                 Err(error) => {
                     self.publish(&service.id, entry);
                     return Err(error);
                 }
             };
+            // How a stopped build ended says nothing about the code. One that succeeded
+            // before the stop reached it did succeed.
+            if stopped && !result.ok {
+                result.reason = None;
+                result.interrupted = true;
+            }
             entry.last_build = Some(result.clone());
             if !restart || !result.ok {
                 self.publish(&service.id, entry);

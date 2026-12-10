@@ -1,4 +1,5 @@
-//! The server-sent event stream: service state, notifications, and the log of one service.
+//! The server-sent event stream: service state, jobs, notifications, and the log of one
+//! service.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -10,7 +11,6 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use futures_core::Stream;
-use hub_core::ServiceRuntime;
 use hub_supervisor::Event;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
@@ -18,8 +18,9 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::App;
 use crate::error::{ApiQuery, ApiResult, blocking};
+use crate::jobs::Job;
 use crate::notifications::Notification;
-use crate::services::{DEFAULT_TAIL, MAX_TAIL, runtimes};
+use crate::services::{DEFAULT_TAIL, MAX_TAIL, RuntimeView, runtime_view, runtimes};
 use crate::state::{ActionFailure, find_service};
 
 /// Messages waiting for a slow client. Beyond it the sender waits, the supervisor events
@@ -39,15 +40,15 @@ pub(crate) struct Watch {
 #[serde(untagged, rename_all_fields = "camelCase")]
 enum Message {
     Snapshot {
-        runtimes: BTreeMap<String, ServiceRuntime>,
+        runtimes: BTreeMap<String, RuntimeView>,
     },
     Status {
         service_id: String,
-        runtime: ServiceRuntime,
+        runtime: RuntimeView,
     },
     Metrics {
         service_id: String,
-        runtime: ServiceRuntime,
+        runtime: RuntimeView,
     },
     LogTail {
         service_id: String,
@@ -59,6 +60,8 @@ enum Message {
     },
     ActionError(ActionFailure),
     Notification(Notification),
+    /// A job as it is after a change of it.
+    Job(Box<Job>),
 }
 
 impl Message {
@@ -71,6 +74,7 @@ impl Message {
             Self::Log { .. } => "log",
             Self::ActionError(_) => "actionError",
             Self::Notification(_) => "notification",
+            Self::Job(_) => "job",
         }
     }
 }
@@ -89,6 +93,7 @@ pub(crate) async fn stream(
     let events = app.supervisor.subscribe();
     let failures = app.failures.subscribe();
     let notifications = app.notifications.subscribe();
+    let jobs = app.jobs.subscribe();
     let mut first = Vec::new();
     let mut followed = None;
     if let Some(service_id) = watch.logs.filter(|id| !id.is_empty()) {
@@ -114,6 +119,7 @@ pub(crate) async fn stream(
         events,
         failures,
         notifications,
+        jobs,
         followed,
     };
     tokio::spawn(forward(app, sender, first, feeds, stopping));
@@ -125,6 +131,7 @@ struct Feeds {
     events: broadcast::Receiver<Event>,
     failures: broadcast::Receiver<ActionFailure>,
     notifications: broadcast::Receiver<Notification>,
+    jobs: broadcast::Receiver<Job>,
     followed: Option<Followed>,
 }
 
@@ -151,6 +158,7 @@ async fn forward(
         mut events,
         mut failures,
         mut notifications,
+        mut jobs,
         mut followed,
     } = feeds;
     for message in first {
@@ -178,6 +186,12 @@ async fn forward(
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },
+            job = jobs.recv() => match job {
+                Ok(job) => send_job(&app, &outbox, job).await,
+                // Who holds what may have changed; the client lists the jobs itself.
+                Err(RecvError::Lagged(_)) => send(&outbox, &snapshot(&app)).await,
+                Err(RecvError::Closed) => return,
+            },
             line = next_line(&mut followed) => match (line, &mut followed) {
                 (Some(line), Some(log)) => send(&outbox, &batch(log, line)).await,
                 _ => {
@@ -190,6 +204,25 @@ async fn forward(
             return;
         }
     }
+}
+
+/// The job, then the state of its services, whose holder may have changed with it.
+async fn send_job(app: &App, outbox: &mpsc::Sender<SseEvent>, job: Job) -> bool {
+    let services = job.services.clone();
+    if !send(outbox, &Message::Job(Box::new(job))).await {
+        return false;
+    }
+    for service_id in services {
+        let runtime = runtime_view(app, &service_id, app.supervisor.runtime(&service_id));
+        let status = Message::Status {
+            service_id,
+            runtime,
+        };
+        if !send(outbox, &status).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// False once the client is gone.
@@ -216,15 +249,15 @@ fn from_supervisor(app: &App, event: Result<Event, RecvError>) -> Message {
             service_id,
             runtime,
         }) => Message::Status {
+            runtime: runtime_view(app, &service_id, runtime),
             service_id,
-            runtime,
         },
         Ok(Event::Metrics {
             service_id,
             runtime,
         }) => Message::Metrics {
+            runtime: runtime_view(app, &service_id, runtime),
             service_id,
-            runtime,
         },
         Err(_) => snapshot(app),
     }
@@ -289,6 +322,10 @@ mod tests {
             ui_dir: dir.path().join("ui"),
             supervisor: Config::default(),
             git_timeouts: hub_git::Timeouts::default(),
+            job_timeout: crate::JOB_TIMEOUT,
+            build_timeout: crate::BUILD_TIMEOUT,
+            pnpm: "/nonexistent/pnpm".into(),
+            install_timeout: crate::INSTALL_TIMEOUT,
             // The fakes of `tests/api.rs`: no Keychain and no real glab.
             tasks: TaskOptions {
                 glab: Glab::new("/nonexistent/glab", Duration::from_secs(1)),

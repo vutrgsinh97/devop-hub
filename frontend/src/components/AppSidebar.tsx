@@ -5,6 +5,7 @@ import {
   FolderGit2,
   FolderKanban,
   LayoutDashboard,
+  ListOrdered,
   ListTodo,
   Plus,
   Rocket,
@@ -123,6 +124,12 @@ export function AppSidebar({
                 icon={FolderGit2}
                 active={page.kind === "worktrees"}
                 onClick={() => onNavigate({ kind: "worktrees" })}
+              />
+              <NavItem
+                label="Queue"
+                icon={ListOrdered}
+                active={page.kind === "queue"}
+                onClick={() => onNavigate({ kind: "queue" })}
               />
               <NavItem
                 label="Settings"

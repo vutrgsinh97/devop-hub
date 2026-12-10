@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hub_core::{SecretError, SecretStore};
 use hub_daemon::{App, Options, TaskOptions, serve};
@@ -23,6 +23,9 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
+
+#[path = "api/jobs.rs"]
+mod jobs;
 
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -88,6 +91,11 @@ impl SecretStore for MemorySecrets {
 struct Sandbox {
     dir: TempDir,
     secrets: Arc<MemorySecrets>,
+    job_timeout: Duration,
+    build_timeout: Duration,
+    /// There is none unless a test writes a fake one.
+    pnpm: PathBuf,
+    install_timeout: Duration,
 }
 
 impl Sandbox {
@@ -95,6 +103,10 @@ impl Sandbox {
         let sandbox = Self {
             dir: tempfile::tempdir().unwrap(),
             secrets: Arc::default(),
+            job_timeout: hub_daemon::JOB_TIMEOUT,
+            build_timeout: hub_daemon::BUILD_TIMEOUT,
+            pnpm: "/nonexistent/pnpm".into(),
+            install_timeout: hub_daemon::INSTALL_TIMEOUT,
         };
         fs::create_dir(sandbox.root().join("home")).unwrap();
         sandbox
@@ -149,6 +161,10 @@ impl Sandbox {
     async fn start_with(&self, git_timeouts: hub_git::Timeouts) -> Daemon {
         let app = App::open(Options {
             git_timeouts,
+            job_timeout: self.job_timeout,
+            build_timeout: self.build_timeout,
+            pnpm: self.pnpm.clone(),
+            install_timeout: self.install_timeout,
             tasks: TaskOptions {
                 glab: Glab::new("/nonexistent/glab", Duration::from_secs(1)),
                 secrets: self.secrets.clone(),
@@ -2043,6 +2059,36 @@ async fn a_worktree_is_not_created_for_a_bad_request() {
     assert_eq!(status, refused, "{error}");
     assert!(text(&error["message"]).contains("fetch"), "{error}");
     assert!(!sandbox.home().join("_wt-4").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn asking_again_writes_a_missing_exclude_line_back() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules/\n.env*\n").await;
+    let body = json!({"repo": main, "ticket": "1", "base": "main"});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let exclude = main.join(".git/info/exclude");
+    fs::write(&exclude, "# mine\n").unwrap();
+
+    let (status, found) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["setup"], json!([]));
+    assert_eq!(found["status"]["changes"], 0, "{found}");
+    assert_eq!(
+        fs::read_to_string(&exclude).unwrap(),
+        "# mine\n/node_modules\n"
+    );
+
+    // A line that cannot be written is told again.
+    fs::write(&exclude, "# mine\n").unwrap();
+    fs::set_permissions(&exclude, fs::Permissions::from_mode(0o444)).unwrap();
+    let (status, found) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["setup"][0]["kind"], "exclude", "{found}");
+    assert_eq!(found["setup"][0]["ok"], false, "{found}");
     daemon.shut_down().await;
 }
 

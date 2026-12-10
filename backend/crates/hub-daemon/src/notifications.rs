@@ -1,5 +1,5 @@
-//! Process events worth telling the user about: a service that ended on its own and a
-//! failed build. They are recorded whether or not a page is open.
+//! Events worth telling the user about: a service that ended on its own, a failed build
+//! and a job that waits for approval. They are recorded whether or not a page is open.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -35,6 +35,7 @@ const PUSH_CAPACITY: usize = 64;
 pub(crate) enum Kind {
     ServiceExited,
     BuildFailed,
+    JobAwaitingApproval,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,10 +43,16 @@ pub(crate) enum Kind {
 pub(crate) struct Notification {
     pub id: String,
     pub kind: Kind,
+    /// Empty for a job.
     pub service_id: String,
-    /// As it was when the event happened, like `workspace_id`.
+    /// As it was when the event happened, like `workspace_id`. `#<ticket>` for a job.
     pub service_name: String,
     pub workspace_id: String,
+    /// Of a job only, like `ticket`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<u64>,
     /// How the service or the build command ended.
     pub detail: Option<ExitReason>,
     /// Milliseconds since the Unix epoch, like `read_at`.
@@ -159,6 +166,35 @@ impl Notifications {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn job_awaiting_approval(&self, workspace_id: &str, job_id: &str, ticket: u64) {
+        self.add(Notification {
+            id: new_id("ntf"),
+            kind: Kind::JobAwaitingApproval,
+            service_id: String::new(),
+            service_name: format!("#{ticket}"),
+            workspace_id: workspace_id.to_owned(),
+            job_id: Some(job_id.to_owned()),
+            ticket: Some(ticket),
+            detail: None,
+            created_at: now_ms(),
+            read_at: None,
+        });
+    }
+
+    /// The job no longer waits for approval, so there is nothing left to tell about it.
+    pub fn job_decided(&self, job_id: &str) {
+        let mut store = self.store();
+        let of_job = store
+            .saved
+            .iter()
+            .filter(|one| one.job_id.as_deref() == Some(job_id))
+            .map(|one| one.id.clone())
+            .collect();
+        if let Err(error) = store.mark_read(Some(&of_job), now_ms()) {
+            tracing::warn!("cannot mark a notification read: {error:#}");
+        }
+    }
+
     fn add(&self, notification: Notification) {
         if let Err(error) = self.store().add(notification.clone()) {
             tracing::warn!("cannot save a notification: {error:#}");
@@ -264,6 +300,8 @@ pub(crate) fn record(
                         service_id: service_id.clone(),
                         service_name,
                         workspace_id,
+                        job_id: None,
+                        ticket: None,
                         detail,
                         created_at: now_ms(),
                         read_at: None,
@@ -432,6 +470,8 @@ mod tests {
             service_id: "svc".to_owned(),
             service_name: "web".to_owned(),
             workspace_id: "ws".to_owned(),
+            job_id: None,
+            ticket: None,
             detail: None,
             created_at,
             read_at: None,

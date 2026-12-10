@@ -43,6 +43,12 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// Why the step failed, with its path.
+    pub(crate) fn failure(&self) -> Option<String> {
+        let error = self.error.as_ref()?;
+        Some(format!("{}: {error}", self.path.display()))
+    }
+
     /// The path of the link this step made.
     pub(crate) fn linked(&self) -> Option<&Path> {
         (self.ok && matches!(self.kind, Kind::Link)).then_some(self.path.as_path())
@@ -131,6 +137,73 @@ pub(crate) async fn run(git: &Git, main: &Path, worktree: &Path) -> ApiResult<Ve
         }
     }
     Ok(steps)
+}
+
+/// Only the `node_modules` links, for a run folder: it is not a checkout, so there is
+/// nothing to exclude, and its `.env*` files come with the copy of the worktree.
+pub(crate) fn link_modules(main: &Path, folder: &Path) -> Vec<Step> {
+    let mut missing = Missing::default();
+    search(main, folder, Path::new(""), 0, &mut missing);
+    missing.modules.sort();
+    let mut steps = Vec::new();
+    for path in missing.modules {
+        match symlink(main.join(&path), folder.join(&path)) {
+            Ok(()) => steps.push(Step::new(path, Kind::Link, None)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => steps.push(Step::new(path, Kind::Link, Some(error.to_string()))),
+        }
+    }
+    steps
+}
+
+/// Removes the `node_modules` links of a run folder, never what they lead to. It looks
+/// where `link_modules` makes them.
+pub(crate) fn unlink_modules(folder: &Path) -> Result<(), String> {
+    unlink_below(folder, 0)
+}
+
+fn unlink_below(folder: &Path, depth: usize) -> Result<(), String> {
+    let unread = |error| format!("cannot read {}: {error}", folder.display());
+    for entry in fs::read_dir(folder).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let name = entry.file_name();
+        // Of the entry itself: a link is not a folder here.
+        let kind = entry.file_type().map_err(unread)?;
+        let path = entry.path();
+        if name == MODULES {
+            if kind.is_symlink() {
+                fs::remove_file(&path)
+                    .map_err(|error| format!("cannot unlink {}: {error}", path.display()))?;
+            }
+        } else if kind.is_dir() && depth < MAX_DEPTH && !is_skipped(&name) {
+            unlink_below(&path, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the exclude line of each link made before that is still there, in case it
+/// could not be written then or was taken out since. Failures are returned as steps.
+pub(crate) async fn exclude_again(
+    git: &Git,
+    main: &Path,
+    worktree: &Path,
+    links: &[PathBuf],
+) -> Vec<Step> {
+    let mut failed = Vec::new();
+    for path in links {
+        if !worktree.join(path).is_symlink() {
+            continue;
+        }
+        if let Err(error) = git.exclude(main, path).await {
+            failed.push(Step::new(
+                path.clone(),
+                Kind::Exclude,
+                Some(error.to_string()),
+            ));
+        }
+    }
+    failed
 }
 
 /// Searches the folder `relative` of the main worktree. Only folders that the other

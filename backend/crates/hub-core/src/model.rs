@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// A named group of source folders. It has no folder of its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     /// Assigned by the registry.
@@ -19,6 +19,27 @@ pub struct Workspace {
     /// Names of the shared secrets. Their values are only in the secret store.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub secret_env_keys: BTreeSet<String>,
+    /// Whether the user approves each job before it is queued. A file from before jobs
+    /// has none, which means yes.
+    #[serde(default = "approval_needed")]
+    pub needs_approval: bool,
+}
+
+fn approval_needed() -> bool {
+    true
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            sources: Vec::new(),
+            shared_env: BTreeMap::new(),
+            secret_env_keys: BTreeSet::new(),
+            needs_approval: approval_needed(),
+        }
+    }
 }
 
 /// A folder added to a workspace, under version control or not.
@@ -90,8 +111,8 @@ pub struct BuildResult {
     /// How the build command ended; unknown only for an interrupted build.
     #[serde(flatten)]
     pub reason: Option<ExitReason>,
-    /// The supervisor stopped while the build ran, so its outcome is lost. Such a build
-    /// is not `ok`.
+    /// The build was stopped, or the supervisor stopped while it ran, so it has no
+    /// outcome. Such a build is not `ok`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
     /// Milliseconds since the Unix epoch.

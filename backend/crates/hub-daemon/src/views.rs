@@ -40,6 +40,7 @@ pub(crate) struct WorkspaceView {
     shared_env: BTreeMap<String, String>,
     /// Names only: no answer ever carries a secret value.
     secret_env_keys: BTreeSet<String>,
+    needs_approval: bool,
 }
 
 fn source_view(source: Source, home: &Path) -> SourceView {
@@ -74,6 +75,7 @@ fn workspace_view(workspace: Workspace, home: &Path) -> WorkspaceView {
         sources,
         shared_env,
         secret_env_keys,
+        needs_approval,
     } = workspace;
     WorkspaceView {
         id,
@@ -84,6 +86,7 @@ fn workspace_view(workspace: Workspace, home: &Path) -> WorkspaceView {
             .collect(),
         shared_env,
         secret_env_keys,
+        needs_approval,
     }
 }
 

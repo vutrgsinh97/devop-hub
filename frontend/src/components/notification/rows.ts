@@ -1,4 +1,11 @@
-import { FilePlus, GitPullRequest, Hammer, MessageSquare, TriangleAlert } from "lucide-react";
+import {
+  FilePlus,
+  GitPullRequest,
+  Hammer,
+  ListOrdered,
+  MessageSquare,
+  TriangleAlert,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { exitDetail, processNotificationText } from "@/processNotificationText";
 import type { ListedTaskItem, ProcessNotification, RedmineIssue } from "@/types";
@@ -54,8 +61,14 @@ export function redmineRow(issue: RedmineIssue, onSelect: () => void): BellRow {
   };
 }
 
+const eventIcons: Record<ProcessNotification["kind"], LucideIcon> = {
+  service_exited: TriangleAlert,
+  build_failed: Hammer,
+  job_awaiting_approval: ListOrdered,
+};
+
 /**
- * Events of the same service, kind and read state share a row. `events` is newest first, so
+ * Events of the same service or job, kind and read state share a row. `events` is newest first, so
  * the first of a group gives its text and time, and the rows stay newest first.
  */
 export function serviceRows(
@@ -64,7 +77,8 @@ export function serviceRows(
 ): BellRow[] {
   const groups = new Map<string, [ProcessNotification, ...ProcessNotification[]]>();
   for (const event of events) {
-    const key = `${event.serviceId}:${event.kind}:${event.readAt === null}`;
+    // A job has no service id, and jobs must not share a row.
+    const key = `${event.jobId ?? event.serviceId}:${event.kind}:${event.readAt === null}`;
     const group = groups.get(key);
     if (group) group.push(event);
     else groups.set(key, [event]);
@@ -74,8 +88,9 @@ export function serviceRows(
     const unread = latest.readAt === null;
     return {
       key: `service:${key}`,
-      icon: latest.kind === "build_failed" ? Hammer : TriangleAlert,
-      tone: "danger",
+      icon: eventIcons[latest.kind],
+      // A job that waits is not something that went wrong.
+      tone: latest.kind === "job_awaiting_approval" ? "accent" : "danger",
       unread,
       title: processNotificationText(latest),
       repeats: group.length,

@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::sync::{OwnedMutexGuard, broadcast, watch};
 
 use crate::error::ApiError;
+use crate::jobs::{self, Jobs};
 use crate::notifications::{self, Notifications};
 use crate::records::Records;
 use crate::tasks::Running;
@@ -20,6 +21,12 @@ use crate::watched::Watched;
 use crate::worktrees::is_inside;
 
 const FAILURE_CAPACITY: usize = 64;
+/// How long a job may stay `ready` before the hub ends it.
+pub const JOB_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long one build of a job may take before the hub stops it.
+pub const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// How long `pnpm install` in a run folder may take.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 pub struct Options {
     /// Holds the registry, `state.json` and the service logs.
@@ -31,6 +38,14 @@ pub struct Options {
     pub supervisor: Config,
     pub git_timeouts: hub_git::Timeouts,
     pub tasks: TaskOptions,
+    /// [`JOB_TIMEOUT`] outside of tests.
+    pub job_timeout: Duration,
+    /// [`BUILD_TIMEOUT`] outside of tests.
+    pub build_timeout: Duration,
+    /// The pnpm that installs in run folders: `pnpm` outside of tests.
+    pub pnpm: PathBuf,
+    /// [`INSTALL_TIMEOUT`] outside of tests.
+    pub install_timeout: Duration,
 }
 
 /// How the sources of the Tasks menu are reached.
@@ -93,6 +108,11 @@ pub struct App {
     pub(crate) watched: Watched,
     /// Of the worktrees the hub created.
     pub(crate) records: Records,
+    pub(crate) jobs: Jobs,
+    pub(crate) job_timeout: Duration,
+    pub(crate) build_timeout: Duration,
+    pub(crate) pnpm: PathBuf,
+    pub(crate) install_timeout: Duration,
     pub(crate) data_dir: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) ui_dir: PathBuf,
@@ -113,6 +133,8 @@ impl App {
             Watched::load(options.data_dir.clone()).context("cannot load the watched repos")?;
         let records =
             Records::load(options.data_dir.clone()).context("cannot load the worktree records")?;
+        let (jobs, interrupted) =
+            Jobs::load(options.data_dir.clone()).context("cannot load the jobs")?;
         let supervisor = Supervisor::open(&options.data_dir, options.supervisor)
             .context("cannot start the supervisor")?;
         let registry = Arc::new(Mutex::new(registry));
@@ -124,7 +146,7 @@ impl App {
             registry.clone(),
             resolve_on_shutdown(&shutdown),
         );
-        Ok(Self {
+        let app = Self {
             registry,
             supervisor,
             git: Git::with_timeouts(options.git_timeouts),
@@ -140,13 +162,20 @@ impl App {
             worktree_turns: Arc::default(),
             watched,
             records,
+            jobs,
+            job_timeout: options.job_timeout,
+            build_timeout: options.build_timeout,
+            pnpm: options.pnpm,
+            install_timeout: options.install_timeout,
             data_dir: options.data_dir,
             home: options.home,
             ui_dir: options.ui_dir,
             failures: broadcast::Sender::new(FAILURE_CAPACITY),
             notifications,
             shutdown,
-        })
+        };
+        jobs::recover(&app, interrupted);
+        Ok(app)
     }
 
     /// Whoever holds this keeps the saved services from changing. Actions on a service
@@ -320,6 +349,10 @@ impl App {
 
     pub(crate) fn announce_shutdown(&self) {
         self.shutdown.send_replace(true);
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        *self.shutdown.borrow()
     }
 
     /// Resolves once a shutdown was announced.

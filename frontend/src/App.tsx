@@ -16,6 +16,7 @@ import { useTasks } from "@/hooks/useTasks";
 import type { ManageRequest, Page } from "@/navigation";
 import { LogsPage } from "@/pages/LogsPage";
 import { OverviewPage } from "@/pages/OverviewPage";
+import { QueuePage } from "@/pages/QueuePage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { TasksPage } from "@/pages/TasksPage";
 import { WorkspacePage } from "@/pages/WorkspacePage";
@@ -25,7 +26,7 @@ import type { ProcessNotification, Source, TaskSourceName } from "@/types";
 
 export default function App() {
   const notifications = useNotifications(openService);
-  const hub = useHub(notifications.reload, notifications.receive);
+  const hub = useHub(notifications.reload, notifications.receive, notifications.jobChanged);
   const { runtimes, connection, runAction } = hub;
   const tasks = useTasks(connection === "online", openTasks);
   const workspaces = hub.workspaces ?? [];
@@ -66,8 +67,15 @@ export default function App() {
     navigate({ kind: "tasks", tab: "redmine", issue });
   }
 
-  /** Opens the details drawer of the service, unless it was removed since. */
-  function openService({ workspaceId, serviceId }: ProcessNotification) {
+  /**
+   * Opens what the event is about: the job in the queue, or else the details drawer of the
+   * service, unless that was removed since.
+   */
+  function openService({ kind, jobId, workspaceId, serviceId }: ProcessNotification) {
+    if (kind === "job_awaiting_approval") {
+      navigate({ kind: "queue", jobId });
+      return;
+    }
     const workspace = workspaces.find((item) => item.id === workspaceId);
     const source = workspace?.sources.find(({ services }) =>
       services.some((service) => service.id === serviceId),
@@ -87,7 +95,9 @@ export default function App() {
 
   function renderPage() {
     if (page.kind === "settings") return <SettingsPage info={hub.info} />;
-    if (page.kind === "worktrees") return <WorktreesPage onChanged={() => void hub.refresh()} />;
+    if (page.kind === "worktrees") {
+      return <WorktreesPage runtimes={runtimes} onChanged={() => void hub.refresh()} />;
+    }
     if (page.kind === "tasks") {
       return (
         <TasksPage
@@ -132,6 +142,16 @@ export default function App() {
             runtimes={runtimes}
             onNavigate={navigate}
             onAction={runAction}
+          />
+        );
+      case "queue":
+        return (
+          <QueuePage
+            key={visit}
+            workspaces={workspaces}
+            jobId={page.jobId}
+            revision={hub.jobsRevision}
+            onWorkspacesChanged={hub.refresh}
           />
         );
       case "logs":

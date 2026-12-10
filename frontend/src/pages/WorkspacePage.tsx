@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, Loader, Plus, Square } from "lucide-react";
+import { FolderPlus, Loader, Plus } from "lucide-react";
 import { ActionMenu, type MenuEntry } from "@/components/ActionMenu";
 import { BranchName } from "@/components/BranchName";
 import { CheckoutDialog } from "@/components/CheckoutDialog";
@@ -9,17 +9,12 @@ import { ListSearch } from "@/components/ListSearch";
 import { PageHeading } from "@/components/PageHeading";
 import { ServiceDrawer, type DrawerService } from "@/components/ServiceDrawer";
 import { SourceTable } from "@/components/SourceTable";
+import { StopWorkspaceButton } from "@/components/StopWorkspaceButton";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { gitKey, gitMenu } from "@/git";
 import { useGit } from "@/hooks/useGit";
-import {
-  canStopWorkspace,
-  runningServices,
-  runtimeOf,
-  workspaceServices,
-  type Runtimes,
-} from "@/metrics";
+import { runningServices, runtimeOf, workspaceServices, type Runtimes } from "@/metrics";
 import type { Focus, ManageRequest } from "@/navigation";
 import { canRemove } from "@/serviceActions";
 import {
@@ -293,14 +288,11 @@ export function WorkspacePage({
             <Plus />
             Add source
           </Button>
-          <Button
-            variant="destructive"
-            disabled={!canStopWorkspace(workspace, runtimes)}
-            onClick={() => onStopWorkspace(workspace)}
-          >
-            <Square />
-            Stop workspace
-          </Button>
+          <StopWorkspaceButton
+            workspace={workspace}
+            runtimes={runtimes}
+            onStop={onStopWorkspace}
+          />
           <ActionMenu
             label={`More actions for ${workspace.name}`}
             entries={menu}

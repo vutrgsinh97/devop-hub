@@ -17,10 +17,12 @@ export function workspaceServices(workspace: Workspace): Service[] {
   return servicesOf(workspace).map((item) => item.service);
 }
 
+/** Whether some service has a process, or a job holding it, and is not stopping already. */
 export function canStopWorkspace(workspace: Workspace, runtimes: Runtimes): boolean {
-  return runningServices(workspaceServices(workspace), runtimes).some(
-    (service) => runtimeOf(runtimes, service).status.state !== "stopping",
-  );
+  return workspaceServices(workspace).some((service) => {
+    const runtime = runtimeOf(runtimes, service);
+    return runtime.status.state !== "stopping" && (isActive(runtime) || Boolean(runtime.heldBy));
+  });
 }
 
 export function formatCpu(percent: number): string {

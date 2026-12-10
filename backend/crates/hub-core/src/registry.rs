@@ -82,6 +82,16 @@ impl Registry {
         Ok(renamed)
     }
 
+    /// Sets whether jobs of the workspace wait for the user's approval.
+    pub fn set_needs_approval(&mut self, id: &str, needs_approval: bool) -> Result<Workspace> {
+        let index = self.index_of(id)?;
+        let mut workspaces = self.workspaces.clone();
+        workspaces[index].needs_approval = needs_approval;
+        let changed = workspaces[index].clone();
+        self.commit(workspaces)?;
+        Ok(changed)
+    }
+
     /// Replaces the shared environment values of a workspace.
     pub fn set_shared_env(&mut self, id: &str, env: BTreeMap<String, String>) -> Result<Workspace> {
         let index = self.index_of(id)?;

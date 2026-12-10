@@ -3,6 +3,7 @@ import * as api from "@/api/client";
 import type { Runtimes } from "@/metrics";
 import type {
   EditedService,
+  Job,
   LogLine,
   ProcessNotification,
   Service,
@@ -54,10 +55,11 @@ interface ActionErrorEvent {
   message: string;
 }
 
-/** `onConnect` and `onNotification` must stay the same, or the stream is opened again. */
+/** `onConnect`, `onNotification` and `onJob` must stay the same, or the stream is opened again. */
 export function useHub(
   onConnect: () => void,
   onNotification: (notification: ProcessNotification) => void,
+  onJob: (job: Job) => void,
 ) {
   /** Undefined until the first successful load. */
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
@@ -67,6 +69,8 @@ export function useHub(
   const [log, setLog] = useState<ServiceLog>();
   const [notices, setNotices] = useState<Notice[]>([]);
   const [info, setInfo] = useState<ServiceInfo>();
+  // Raised when a job may have changed, for the Queue page to read the jobs again.
+  const [jobsRevision, setJobsRevision] = useState(0);
   // Raised to replace a stream that may be dead without having reported it.
   const [streamEpoch, setStreamEpoch] = useState(0);
   const latestLoad = useRef(0);
@@ -116,6 +120,8 @@ export function useHub(
       );
     }
 
+    const jobsChanged = () => setJobsRevision((revision) => revision + 1);
+
     function open() {
       stream = new EventSource(api.eventsUrl(logServiceId));
       on<{ runtimes: Runtimes }>("snapshot", (data) => {
@@ -123,9 +129,14 @@ export function useHub(
         setRuntimes(data.runtimes);
         // Workspaces may have changed while there was no stream.
         void refresh();
+        jobsChanged();
         onConnect();
       });
       on<ProcessNotification>("notification", onNotification);
+      on<Job>("job", (job) => {
+        jobsChanged();
+        onJob(job);
+      });
       const setRuntime = ({ serviceId, runtime }: StatusEvent) =>
         setRuntimes((current) => ({ ...current, [serviceId]: runtime }));
       on<StatusEvent>("status", setRuntime);
@@ -160,7 +171,7 @@ export function useHub(
       stream.close();
       window.clearTimeout(retry);
     };
-  }, [logServiceId, streamEpoch, notify, refresh, onConnect, onNotification]);
+  }, [logServiceId, streamEpoch, notify, refresh, onConnect, onNotification, onJob]);
 
   // There is no event for workspace changes made in another tab.
   useEffect(() => {
@@ -329,6 +340,7 @@ export function useHub(
     saveSharedEnv,
     workspaces,
     runtimes,
+    jobsRevision,
     connection,
     info,
     refresh,

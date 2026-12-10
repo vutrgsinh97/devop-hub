@@ -7,7 +7,8 @@ export function exitDetail({ detail }: ProcessNotification): string {
 
 /** What the bell and the macOS notification say. */
 export function processNotificationText(notification: ProcessNotification): string {
-  const { kind, serviceName } = notification;
+  const { kind, serviceName, ticket } = notification;
+  if (kind === "job_awaiting_approval") return `#${ticket} waits for approval`;
   if (kind === "build_failed") return `${serviceName} build failed`;
   return `${serviceName} stopped unexpectedly (${exitDetail(notification)})`;
 }

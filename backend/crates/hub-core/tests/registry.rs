@@ -26,6 +26,25 @@ fn source(path: &Path) -> Source {
     }
 }
 
+#[test]
+fn jobs_need_approval_unless_a_workspace_says_otherwise() {
+    let data = tempfile::tempdir().unwrap();
+    // As saved before there were jobs.
+    fs::write(
+        data.path().join(WORKSPACES_FILE),
+        r#"{"version": 1, "workspaces": [{"id": "ws-1", "name": "Work"}]}"#,
+    )
+    .unwrap();
+    let mut registry = Registry::load(data.path()).unwrap();
+    assert!(registry.get("ws-1").unwrap().needs_approval);
+    assert!(registry.add("New").unwrap().needs_approval);
+
+    registry.set_needs_approval("ws-1", false).unwrap();
+
+    let reloaded = Registry::load(data.path()).unwrap();
+    assert!(!reloaded.get("ws-1").unwrap().needs_approval);
+}
+
 struct Fixture {
     data: TempDir,
     folder: TempDir,
@@ -509,11 +528,12 @@ fn json_field_names_are_stable() {
         }],
         shared_env: BTreeMap::from([("B".into(), "2".into())]),
         secret_env_keys: BTreeSet::from(["C".into()]),
+        needs_approval: false,
     };
 
     assert_eq!(
         serde_json::to_string(&full).unwrap(),
-        r#"{"id":"w1","name":"shop","sources":[{"id":"r1","name":"shop","path":"/shop","services":[{"id":"s1","name":"web","cwd":"/shop/web","run":"npm run dev","build":"npm run build","env":{"A":"1"}}]}],"sharedEnv":{"B":"2"},"secretEnvKeys":["C"]}"#
+        r#"{"id":"w1","name":"shop","sources":[{"id":"r1","name":"shop","path":"/shop","services":[{"id":"s1","name":"web","cwd":"/shop/web","run":"npm run dev","build":"npm run build","env":{"A":"1"}}]}],"sharedEnv":{"B":"2"},"secretEnvKeys":["C"],"needsApproval":false}"#
     );
 }
 

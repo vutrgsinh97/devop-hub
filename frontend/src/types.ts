@@ -8,6 +8,50 @@ export interface Workspace {
   sharedEnv: Record<string, string>;
   /** Names of the shared secrets. Their values are never sent back. */
   secretEnvKeys: string[];
+  /** Whether jobs wait for the user's approval before they are queued. */
+  needsApproval: boolean;
+}
+
+export type JobKind = "run" | "build";
+
+export type JobState =
+  | "awaiting_approval"
+  | "queued"
+  | "preparing"
+  | "ready"
+  | "ending"
+  | "done"
+  | "failed"
+  | "rejected"
+  | "cancelled"
+  | "timed_out";
+
+/** A request of an agent to build or run a ticket's code. Times are ms since the epoch. */
+export interface Job {
+  id: string;
+  workspaceId: string;
+  ticket: number;
+  agent: string | null;
+  kind: JobKind;
+  repos: { repo: string; worktree: string }[];
+  /** Ids of the services it acts on. */
+  services: string[];
+  state: JobState;
+  /** Why it failed or was rejected, or why it was cancelled by the hub. */
+  reason: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  readyAt: number | null;
+  /** When a ready job times out. */
+  expiresAt: number | null;
+  endedAt: number | null;
+  builds: (BuildResult & { serviceId: string; name: string })[];
+  /** Services whose shared copy it stopped and starts again at its end. */
+  stoppedShared: string[];
+  /** Services it has started from the run folder and not stopped yet. */
+  started: string[];
+  /** What could not be put back at its end. */
+  restoreErrors: string[];
 }
 
 /** What saving the shared env changes. */
@@ -78,6 +122,8 @@ export interface WorktreeService {
   name: string;
   status: ServiceStatus;
   ports: number[];
+  /** Not in the listing: the page takes it from the runtimes. */
+  heldBy?: ServiceRuntime["heldBy"];
 }
 
 /** Who made a worktree, as far as the hub's records and its path tell. */
@@ -283,15 +329,22 @@ export interface ServiceRuntime {
   lastBuild?: BuildResult;
   /** When the process was last started by Run or Restart (ms since epoch); absent if never. */
   lastRunAt?: number;
+  /** The job that holds the service: it can be stopped, which fails the job, not started. */
+  heldBy?: { jobId: string; ticket: number };
 }
 
-/** A process event recorded by the service, also while no page is open. */
+/** An event recorded by the service, also while no page is open. */
 export interface ProcessNotification {
   id: string;
-  kind: "service_exited" | "build_failed";
+  kind: "service_exited" | "build_failed" | "job_awaiting_approval";
+  /** Empty for a job. */
   serviceId: string;
+  /** `#<ticket>` for a job. */
   serviceName: string;
   workspaceId: string;
+  /** Of a job only, like `ticket`. */
+  jobId?: string;
+  ticket?: number;
   /** How the service or the build command ended. */
   detail: { code?: number; signal?: string } | null;
   createdAt: number;

@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { GoneRow, RemoveWorktree, TicketNumber, WorktreeRow } from "@/components/WorktreeRow";
 import { useRequest } from "@/hooks/useRequest";
+import type { Runtimes } from "@/metrics";
 import type { GoneWorktree, Worktree, WorktreeListing, WorktreeRepo } from "@/types";
 
 /** The address of the Redmine server that is connected in Tasks, if one is. */
@@ -64,7 +65,26 @@ function ticketGroups(repos: WorktreeRepo[], gone: GoneWorktree[]): TicketGroup[
   return [...groups.values()].sort((a, b) => (b.ticket ?? -1) - (a.ticket ?? -1));
 }
 
-export function WorktreesPage({ onChanged }: { onChanged: () => void }) {
+/** The listing says nothing about jobs, so the holders come from the live runtimes. */
+function withHolders(repo: WorktreeRepo, runtimes: Runtimes): WorktreeRepo {
+  return {
+    ...repo,
+    worktrees: repo.worktrees.map((worktree) => ({
+      ...worktree,
+      services: worktree.services.map((service) => ({
+        ...service,
+        heldBy: runtimes[service.id]?.heldBy,
+      })),
+    })),
+  };
+}
+
+interface WorktreesPageProps {
+  runtimes: Runtimes;
+  onChanged: () => void;
+}
+
+export function WorktreesPage({ runtimes, onChanged }: WorktreesPageProps) {
   const [loaded, setLoaded] = useState<Loaded>();
   const [showAll, setShowAll] = useState(false);
   const [grouping, setGrouping] = useState<Grouping>("ticket");
@@ -104,15 +124,17 @@ export function WorktreesPage({ onChanged }: { onChanged: () => void }) {
     removeFailed.current = false;
   }
 
-  const shown = loaded?.repos.filter(
-    // A repo that could not be listed is kept: its error has to be seen. So is one with a
-    // gone worktree.
-    (repo) =>
-      showAll ||
-      repo.error ||
-      repo.worktrees.some((worktree) => !worktree.isMain) ||
-      loaded.gone.some((record) => record.repo === repo.root),
-  );
+  const shown = loaded?.repos
+    .filter(
+      // A repo that could not be listed is kept: its error has to be seen. So is one with a
+      // gone worktree.
+      (repo) =>
+        showAll ||
+        repo.error ||
+        repo.worktrees.some((worktree) => !worktree.isMain) ||
+        loaded.gone.some((record) => record.repo === repo.root),
+    )
+    .map((repo) => withHolders(repo, runtimes));
 
   function content() {
     if (!loaded || !shown) {
