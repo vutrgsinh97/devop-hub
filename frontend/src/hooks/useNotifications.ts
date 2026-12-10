@@ -65,12 +65,13 @@ export function useNotifications(onOpen: (notification: ProcessNotification) => 
     latestItems.current = items;
   });
 
-  /** A job that no longer waits for approval leaves nothing to do about its event. */
+  /** A job that no longer waits for approval leaves nothing to do about that event. */
   const jobChanged = useCallback(
     (job: Job) => {
       if (job.state === "awaiting_approval") return;
       const ids = latestItems.current
-        .filter((item) => item.jobId === job.id && item.readAt === null)
+        .filter((item) => item.kind === "job_awaiting_approval" && item.jobId === job.id)
+        .filter((item) => item.readAt === null)
         .map((item) => item.id);
       if (ids.length > 0) void markRead({ ids });
     },

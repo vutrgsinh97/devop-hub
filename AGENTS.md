@@ -15,7 +15,8 @@ Rules for agents working in this repo.
 - The git CLI runs only in hub-git. It may also run `git worktree list`; `git check-ignore`;
   `git fetch` followed by `git worktree add` of a new folder (no force), triggered by an API
   call, which agents may make; and a guarded `git worktree remove` triggered by the user or an
-  API call. No other Git writes.
+  API call. A job may fetch in the main checkout of a support repo, and pull it fast-forward only
+  if it is on uat and clean. No other Git writes.
 - The hub may link `node_modules` and copy ignored `.env*` files into worktrees it made,
   without overwriting. It may also append the link paths to the repo's local
   `.git/info/exclude` (append only). No Git writes beyond those listed.

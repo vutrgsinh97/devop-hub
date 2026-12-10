@@ -51,7 +51,7 @@ interface JobCardProps {
 
 export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProps) {
   const { ticket, state, agent, kind, repos, services, reason, builds, endedAt, createdAt } = job;
-  const { restoreErrors } = job;
+  const { restoreErrors, support } = job;
   const acting = useRequest();
   const [rejecting, setRejecting] = useState(false);
   const card = useRef<HTMLLIElement>(null);
@@ -67,6 +67,10 @@ export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProp
     serviceNames.get(id) ??
     builds.find((build) => build.serviceId === id)?.name ??
     "removed service";
+  const supportResult = ({ serviceId, outcome }: Job["support"][number]["results"][number]) => {
+    const rebuilt = builds.some((build) => build.serviceId === serviceId && build.ok);
+    return `${nameOf(serviceId)} ${rebuilt ? "rebuilt + " : ""}${outcome}`;
+  };
 
   return (
     <li
@@ -130,6 +134,26 @@ export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProp
             </span>
           ))}
         </dd>
+        {support.length > 0 && (
+          <>
+            <dt className="text-muted-foreground">Support</dt>
+            <dd className="grid min-w-0 gap-1">
+              {support.map(({ repo, pulled, results, refused }) => (
+                <span
+                  key={repo}
+                  className={cn("[overflow-wrap:anywhere]", refused && "text-destructive")}
+                  title={repo}
+                >
+                  {refused
+                    ? `refused (${refused})`
+                    : [folderName(repo), pulled && "pulled", ...results.map(supportResult)]
+                        .filter(Boolean)
+                        .join(" · ")}
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
       </dl>
       {reason && <p className="[overflow-wrap:anywhere] whitespace-pre-line">Reason: {reason}</p>}
       {builds.length > 0 && (

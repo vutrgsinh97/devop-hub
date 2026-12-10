@@ -16,10 +16,11 @@ use tokio::sync::{broadcast, watch};
 use super::install;
 
 const JOBS_FILE: &str = "jobs.json";
+const SUPPORT_FILE: &str = "support.json";
 /// Of the finished jobs of one workspace, this many of the newest are kept.
 const HISTORY_KEPT: usize = 20;
 const CHANGE_CAPACITY: usize = 64;
-const RESTARTED: &str = "daemon restarted";
+pub(super) const RESTARTED: &str = "daemon restarted";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +80,43 @@ pub(crate) struct JobBuild {
     pub result: BuildResult,
 }
 
+/// What a job did with a service of a support repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SupportOutcome {
+    /// Running the current commit already.
+    Reused,
+    /// It was not running.
+    Started,
+    Restarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SupportResult {
+    pub service_id: String,
+    pub outcome: SupportOutcome,
+}
+
+/// A repository the job needs without a change of its own: its services run from the main
+/// worktree on `uat` and are left running.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobSupport {
+    /// The main worktree.
+    #[schema(value_type = String)]
+    pub repo: PathBuf,
+    /// The ids of its services the job needs.
+    pub services: Vec<String>,
+    /// The job's pull brought new commits.
+    pub pulled: bool,
+    /// What became of its services so far.
+    pub results: Vec<SupportResult>,
+    /// Why the job could not use it.
+    #[schema(required = true)]
+    pub refused: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
@@ -89,8 +127,11 @@ pub(crate) struct Job {
     pub agent: Option<String>,
     pub kind: JobKind,
     pub repos: Vec<JobRepo>,
-    /// The ids of the services it acts on.
+    /// The ids of the services it runs or builds from the ticket's code.
     pub services: Vec<String>,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub support: Vec<JobSupport>,
     pub state: JobState,
     /// Why it failed or was rejected.
     #[schema(required = true)]
@@ -122,6 +163,24 @@ pub(crate) struct Job {
     #[serde(default)]
     #[schema(required = true)]
     pub restore_errors: Vec<String>,
+}
+
+impl Job {
+    /// The ids of the services it holds: its own and those of its support repositories.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &String> {
+        let support = self.support.iter().flat_map(|support| &support.services);
+        self.services.iter().chain(support)
+    }
+
+    fn holds(&self, service_id: &str) -> bool {
+        self.held().any(|held| held == service_id)
+    }
+
+    /// The main worktrees it needs for itself while it is active.
+    fn repositories(&self) -> impl Iterator<Item = &PathBuf> {
+        let support = self.support.iter().map(|support| &support.repo);
+        self.repos.iter().map(|repo| &repo.repo).chain(support)
+    }
 }
 
 /// Why a job that holds services comes to an end.
@@ -165,6 +224,9 @@ struct Store {
     kept_stopped: BTreeSet<String>,
     /// What interrupted jobs left running is still being stopped, so no job may begin.
     recovering: bool,
+    /// Of the services of support repositories, by id: the commit a job last built and
+    /// started it from. Saved in `support.json`.
+    built_from: BTreeMap<String, String>,
 }
 
 /// Clones share one store. A change is written to disk before it becomes visible, except
@@ -198,6 +260,15 @@ impl Jobs {
         if !interrupted.is_empty() {
             write(&dir, &jobs)?;
         }
+        let path = dir.join(SUPPORT_FILE);
+        let built_from = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid file {}", path.display()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
         let jobs = Self {
             store: Arc::new(Mutex::new(Store {
                 dir,
@@ -207,6 +278,7 @@ impl Jobs {
                 to_stop: BTreeSet::new(),
                 kept_stopped: BTreeSet::new(),
                 recovering: !interrupted.is_empty(),
+                built_from,
             })),
             changed: broadcast::Sender::new(CHANGE_CAPACITY),
         };
@@ -221,6 +293,33 @@ impl Jobs {
     /// What the interrupted jobs left running is stopped, so jobs may begin.
     pub(crate) fn recovered(&self) {
         self.store().recovering = false;
+    }
+
+    /// The commit a job last built and started the support service from.
+    pub(crate) fn built_from(&self, service_id: &str) -> Option<String> {
+        self.store().built_from.get(service_id).cloned()
+    }
+
+    /// Records that commit, or with `None` that it is no longer known.
+    pub(crate) fn set_built_from(
+        &self,
+        service_id: &str,
+        commit: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut store = self.store();
+        let mut built_from = store.built_from.clone();
+        let before = match commit {
+            Some(commit) => built_from.insert(service_id.to_owned(), commit.to_owned()),
+            None => built_from.remove(service_id),
+        };
+        if before.as_deref() == commit {
+            return Ok(());
+        }
+        let json = serde_json::to_vec_pretty(&built_from)?;
+        fs::create_dir_all(&store.dir)?;
+        write_atomically(&store.dir.join(SUPPORT_FILE), &json)?;
+        store.built_from = built_from;
+        Ok(())
     }
 
     /// Marks that a job is building the service, or no longer.
@@ -261,7 +360,7 @@ impl Jobs {
         let held = store
             .jobs
             .iter()
-            .any(|job| wanted(job.state) && job.services.iter().any(|held| held == service_id));
+            .any(|job| wanted(job.state) && job.holds(service_id));
         if held {
             store.kept_stopped.insert(service_id.to_owned());
         }
@@ -272,10 +371,9 @@ impl Jobs {
     }
 
     /// Which of these services their job is to stop. Each is returned once.
-    pub(crate) fn take_stops(&self, services: &[String]) -> Vec<String> {
+    pub(crate) fn take_stops<'a>(&self, services: impl Iterator<Item = &'a String>) -> Vec<String> {
         let mut store = self.store();
         services
-            .iter()
             .filter(|id| store.to_stop.remove(*id))
             .cloned()
             .collect()
@@ -298,9 +396,10 @@ impl Jobs {
     /// The job that holds the service.
     pub(crate) fn holder(&self, service_id: &str) -> Option<Job> {
         let store = self.store();
-        let found = store.jobs.iter().find(|job| {
-            job.state.is_active() && job.services.iter().any(|held| held == service_id)
-        });
+        let found = store
+            .jobs
+            .iter()
+            .find(|job| job.state.is_active() && job.holds(service_id));
         found.cloned()
     }
 
@@ -345,8 +444,8 @@ impl Jobs {
     }
 
     /// Moves the oldest queued jobs that may begin to `preparing`: one at a time per
-    /// workspace and per repository, whose run folder they would share. Returns each with
-    /// where it learns of the end asked for.
+    /// workspace and per repository, whose run folder or main worktree they would share.
+    /// Returns each with where it learns of the end asked for.
     pub(crate) fn claim(
         &self,
         may_start: impl Fn(&Job) -> bool,
@@ -358,22 +457,20 @@ impl Jobs {
         let active = || store.jobs.iter().filter(|job| job.state.is_active());
         let mut workspaces: BTreeSet<String> =
             active().map(|job| job.workspace_id.clone()).collect();
-        let mut repos: BTreeSet<PathBuf> = active()
-            .flat_map(|job| job.repos.iter().map(|repo| repo.repo.clone()))
-            .collect();
+        let mut repos: BTreeSet<PathBuf> = active().flat_map(Job::repositories).cloned().collect();
         let mut jobs = store.jobs.clone();
         let mut claimed = Vec::new();
         for job in jobs.iter_mut().filter(|job| job.state == JobState::Queued) {
             // Whether it can start or not, later jobs of its workspace wait behind it.
             if !workspaces.insert(job.workspace_id.clone())
-                || job.repos.iter().any(|repo| repos.contains(&repo.repo))
+                || job.repositories().any(|repo| repos.contains(repo))
                 || !may_start(job)
             {
                 continue;
             }
             job.state = JobState::Preparing;
             job.started_at = Some(now_ms());
-            repos.extend(job.repos.iter().map(|repo| repo.repo.clone()));
+            repos.extend(job.repositories().cloned());
             claimed.push(job.clone());
         }
         if claimed.is_empty() {
@@ -436,7 +533,7 @@ impl Jobs {
         job.ended_at = Some(now_ms());
         let job = job.clone();
         // With the hold, what the user stopped during it is forgotten.
-        for service_id in &job.services {
+        for service_id in job.held() {
             store.kept_stopped.remove(service_id);
         }
         forget_logs(&store.dir, prune(&mut jobs));

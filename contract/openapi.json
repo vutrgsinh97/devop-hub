@@ -649,6 +649,7 @@
           "kind",
           "repos",
           "services",
+          "support",
           "state",
           "reason",
           "createdAt",
@@ -737,7 +738,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The ids of the services it acts on."
+            "description": "The ids of the services it runs or builds from the ticket's code."
           },
           "started": {
             "type": "array",
@@ -763,6 +764,12 @@
               "type": "string"
             },
             "description": "Services whose shared copy it stopped and starts again at its end."
+          },
+          "support": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSupport"
+            }
           },
           "ticket": {
             "type": "integer",
@@ -834,6 +841,48 @@
           "cancelled",
           "timed_out"
         ]
+      },
+      "JobSupport": {
+        "type": "object",
+        "description": "A repository the job needs without a change of its own: its services run from the main\nworktree on `uat` and are left running.",
+        "required": [
+          "repo",
+          "services",
+          "pulled",
+          "results",
+          "refused"
+        ],
+        "properties": {
+          "pulled": {
+            "type": "boolean",
+            "description": "The job's pull brought new commits."
+          },
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the job could not use it."
+          },
+          "repo": {
+            "type": "string",
+            "description": "The main worktree."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SupportResult"
+            },
+            "description": "What became of its services so far."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of its services the job needs."
+          }
+        }
       },
       "LogLines": {
         "type": "object",
@@ -926,11 +975,43 @@
             },
             "description": "Every service of the workspace in the repositories, if not said."
           },
+          "support": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NewSupport"
+            },
+            "description": "Repositories the test needs that have no change; only for `run`."
+          },
           "ticket": {
             "description": "Digits, as a string or a number."
           },
           "workspaceId": {
             "type": "string"
+          }
+        }
+      },
+      "NewSupport": {
+        "type": "object",
+        "required": [
+          "repo"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The main worktree, which must be on a clean `uat` when the job runs."
+          },
+          "services": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Every service of the workspace in the repository, if not said."
           }
         }
       },
@@ -1066,6 +1147,10 @@
             "format": "int64",
             "minimum": 0
           },
+          "reason": {
+            "type": "string",
+            "description": "Why a job failed."
+          },
           "serviceId": {
             "type": "string",
             "description": "Empty for a job."
@@ -1089,7 +1174,8 @@
         "enum": [
           "service_exited",
           "build_failed",
-          "job_awaiting_approval"
+          "job_awaiting_approval",
+          "job_failed"
         ]
       },
       "Origin": {
@@ -1765,6 +1851,30 @@
           "copy",
           "exclude"
         ]
+      },
+      "SupportOutcome": {
+        "type": "string",
+        "description": "What a job did with a service of a support repository.",
+        "enum": [
+          "reused",
+          "started",
+          "restarted"
+        ]
+      },
+      "SupportResult": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/SupportOutcome"
+          },
+          "serviceId": {
+            "type": "string"
+          }
+        }
       },
       "TaskItem": {
         "type": "object",

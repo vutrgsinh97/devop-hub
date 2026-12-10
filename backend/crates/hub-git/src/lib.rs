@@ -1,6 +1,7 @@
 //! Basic Git for one repository through the `git` command: status, fetch, checkout of an
-//! existing branch, fast-forward pull, the time of the last commit, whether a file is ignored,
-//! and listing, creating and guarded removal of worktrees. Besides git itself, only the
+//! existing branch, fast-forward pull, the commit `HEAD` is on and the time of the last one,
+//! whether a file is ignored, and listing, creating and guarded removal of worktrees. Besides
+//! git itself, only the
 //! repository's local `info/exclude` is written, and only appended to.
 //! Nothing else is ever run, and a prompt for credentials fails at once instead of waiting
 //! for input.
@@ -280,6 +281,18 @@ impl Git {
         let ssh = ssh_command(root, self.timeouts.status).await;
         run(root, &["pull", "--ff-only"], self.timeouts.pull, Some(&ssh)).await?;
         self.status(root).await
+    }
+
+    /// The full id of the commit `HEAD` is on.
+    pub async fn head(&self, root: &Path) -> Result<String> {
+        let output = run(
+            root,
+            &["--no-optional-locks", "rev-parse", "--verify", "HEAD"],
+            self.timeouts.status,
+            None,
+        )
+        .await?;
+        Ok(output.trim().to_owned())
     }
 
     /// The worktrees of the repository that `root` is in, the main one first.

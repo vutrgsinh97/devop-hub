@@ -12,8 +12,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until};
 
-use super::folder;
-use super::store::{End, Job, JobBuild, JobKind, JobState};
+use super::store::{End, Job, JobBuild, JobKind, JobState, RESTARTED};
+use super::{folder, support};
 use crate::App;
 use crate::error::ApiError;
 use crate::services::{self, with_env};
@@ -23,7 +23,7 @@ use crate::state::{ActionFailure, find_service};
 const SETTLE_POLL: Duration = Duration::from_millis(50);
 
 /// Where a running job learns of the end asked for.
-type Asked = watch::Receiver<Option<End>>;
+pub(super) type Asked = watch::Receiver<Option<End>>;
 
 /// Starts every queued job whose turn it is.
 pub(crate) fn pump(app: &App) {
@@ -61,6 +61,10 @@ pub(crate) fn pump(app: &App) {
 /// Stops what the jobs interrupted by the last shutdown left running from their run
 /// folders, then goes on with the queue. The shared copies are not started again.
 pub(crate) fn recover(app: &App, interrupted: Vec<Job>) {
+    for job in &interrupted {
+        app.notifications
+            .job_failed(&job.workspace_id, &job.id, job.ticket, RESTARTED);
+    }
     let app = app.clone();
     let stopping = app.stopping();
     tokio::spawn(async move {
@@ -82,7 +86,8 @@ pub(crate) fn recover(app: &App, interrupted: Vec<Job>) {
 }
 
 async fn execute(app: &App, job: Job, mut asked: Asked) {
-    match prepare(app, &job, &asked).await {
+    let mut cut_short = Vec::new();
+    match prepare(app, &job, &asked, &mut cut_short).await {
         Ok(()) if job.kind == JobKind::Run => serve(app, &job, &mut asked).await,
         Ok(()) => {
             app.jobs.end(&job.id, End::Done);
@@ -91,11 +96,16 @@ async fn execute(app: &App, job: Job, mut asked: Asked) {
             app.jobs.end(&job.id, End::Failed(why));
         }
     }
-    restore(app, &job.id).await;
+    restore(app, &job.id, &cut_short).await;
+    // Before the job is over, so that whoever sees it failed finds the notification too.
+    if let Some(End::Failed(why)) = &*asked.borrow() {
+        app.notifications
+            .job_failed(&job.workspace_id, &job.id, job.ticket, why);
+    }
     app.jobs.finish(&job.id);
 }
 
-fn is_ending(asked: &Asked) -> bool {
+pub(super) fn is_ending(asked: &Asked) -> bool {
     asked.borrow().is_some()
 }
 
@@ -135,7 +145,18 @@ async fn in_run_folder(app: &App, job: &Job, service_id: &str) -> Result<Service
 
 /// Everything up to the services being started. Returns early, with success, once an end
 /// is asked for.
-async fn prepare(app: &App, job: &Job, asked: &Asked) -> Result<(), String> {
+async fn prepare(
+    app: &App,
+    job: &Job,
+    asked: &Asked,
+    cut_short: &mut Vec<String>,
+) -> Result<(), String> {
+    // Before anything is copied, so that a support repository that cannot be used costs
+    // little.
+    support::prepare(app, job, asked, cut_short).await?;
+    if is_ending(asked) {
+        return Ok(());
+    }
     for repo in &job.repos {
         let mut ending = asked.clone();
         tokio::select! {
@@ -185,7 +206,12 @@ async fn prepare(app: &App, job: &Job, asked: &Asked) -> Result<(), String> {
 
 /// Builds one after the other. A job that goes on to run stops at the first failure; one
 /// that only builds builds them all.
-async fn build(app: &App, job: &Job, services: &[Service], asked: &Asked) -> Result<(), String> {
+pub(super) async fn build(
+    app: &App,
+    job: &Job,
+    services: &[Service],
+    asked: &Asked,
+) -> Result<(), String> {
     let mut failed = Vec::new();
     for service in services {
         if service.build.is_none() {
@@ -294,8 +320,7 @@ async fn serve(app: &App, job: &Job, asked: &mut Asked) {
             return;
         }
         let running = job
-            .services
-            .iter()
+            .held()
             .all(|id| app.supervisor.runtime(id).status == ServiceStatus::Running);
         if deadline.is_none() && running {
             let timeout = app.job_timeout;
@@ -338,7 +363,7 @@ async fn serve(app: &App, job: &Job, asked: &mut Asked) {
 
 /// What became of the first service of the job that has no process any more.
 fn ended_service(app: &App, job: &Job) -> Option<String> {
-    job.services.iter().find_map(|id| {
+    job.held().find_map(|id| {
         let how = match app.supervisor.runtime(id).status {
             ServiceStatus::Exited { reason } => match reason {
                 ExitReason::Code(code) => format!("exited with code {code}"),
@@ -352,15 +377,16 @@ fn ended_service(app: &App, job: &Job) -> Option<String> {
     })
 }
 
-/// Stops what the job started and starts again the shared copies it stopped, except what
-/// the user stopped.
-async fn restore(app: &App, job_id: &str) {
+/// Stops what the job started and starts again the shared copies it stopped, as well as
+/// the support services of `cut_short` that are left without a process, except what the
+/// user stopped.
+async fn restore(app: &App, job_id: &str, cut_short: &[String]) {
     let Some(job) = app.jobs.get(job_id) else {
         return;
     };
     let mut errors = Vec::new();
     // What the user stopped while the job was building it.
-    for service_id in app.jobs.take_stops(&job.services) {
+    for service_id in app.jobs.take_stops(job.held()) {
         errors.extend(stop(app, &service_id).await.err());
     }
     for service_id in &job.started {
@@ -375,7 +401,7 @@ async fn restore(app: &App, job_id: &str) {
             Err(why) => errors.push(why),
         }
     }
-    for service_id in &job.stopped_shared {
+    for service_id in job.stopped_shared.iter().chain(cut_short) {
         settle(app, service_id).await;
         if app.supervisor.runtime(service_id).pid.is_some() || app.jobs.is_kept_stopped(service_id)
         {
@@ -433,7 +459,7 @@ async fn settle(app: &App, service_id: &str) {
 
 /// Like [`settle`], but gives up once an end is asked for, and then returns true: what
 /// someone else has under way, such as a build by hand, is not waited out.
-async fn settle_unless_ending(app: &App, service_id: &str, asked: &Asked) -> bool {
+pub(super) async fn settle_unless_ending(app: &App, service_id: &str, asked: &Asked) -> bool {
     let mut ending = asked.clone();
     tokio::select! {
         _ = ending.wait_for(Option::is_some) => {}
@@ -443,7 +469,7 @@ async fn settle_unless_ending(app: &App, service_id: &str, asked: &Asked) -> boo
 }
 
 /// Leaves the service without a process.
-async fn stop(app: &App, service_id: &str) -> Result<(), String> {
+pub(super) async fn stop(app: &App, service_id: &str) -> Result<(), String> {
     settle(app, service_id).await;
     if app.supervisor.runtime(service_id).pid.is_none() {
         return Ok(());
@@ -460,7 +486,7 @@ async fn stop(app: &App, service_id: &str) -> Result<(), String> {
     })
 }
 
-fn save(
+pub(super) fn save(
     app: &App,
     job_id: &str,
     change: impl FnOnce(&mut super::store::Job),

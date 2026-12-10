@@ -235,7 +235,7 @@ export interface components {
             repos: components["schemas"]["JobRepo"][];
             /** @description What could not be put back at its end. */
             restoreErrors: string[];
-            /** @description The ids of the services it acts on. */
+            /** @description The ids of the services it runs or builds from the ticket's code. */
             services: string[];
             /** @description Services it has started from the run folder and not stopped yet. */
             started: string[];
@@ -244,6 +244,7 @@ export interface components {
             state: components["schemas"]["JobState"];
             /** @description Services whose shared copy it stopped and starts again at its end. */
             stoppedShared: string[];
+            support: components["schemas"]["JobSupport"][];
             /** Format: int64 */
             ticket: number;
             workspaceId: string;
@@ -262,6 +263,22 @@ export interface components {
         };
         /** @enum {string} */
         JobState: "awaiting_approval" | "queued" | "preparing" | "ready" | "ending" | "done" | "failed" | "rejected" | "cancelled" | "timed_out";
+        /**
+         * @description A repository the job needs without a change of its own: its services run from the main
+         *     worktree on `uat` and are left running.
+         */
+        JobSupport: {
+            /** @description The job's pull brought new commits. */
+            pulled: boolean;
+            /** @description Why the job could not use it. */
+            refused: string | null;
+            /** @description The main worktree. */
+            repo: string;
+            /** @description What became of its services so far. */
+            results: components["schemas"]["SupportResult"][];
+            /** @description The ids of its services the job needs. */
+            services: string[];
+        };
         LogLines: {
             lines: string[];
         };
@@ -292,9 +309,17 @@ export interface components {
             repos: components["schemas"]["JobRepo"][];
             /** @description Every service of the workspace in the repositories, if not said. */
             services?: string[] | null;
+            /** @description Repositories the test needs that have no change; only for `run`. */
+            support?: components["schemas"]["NewSupport"][] | null;
             /** @description Digits, as a string or a number. */
             ticket: unknown;
             workspaceId: string;
+        };
+        NewSupport: {
+            /** @description The main worktree, which must be on a clean `uat` when the job runs. */
+            repo: string;
+            /** @description Every service of the workspace in the repository, if not said. */
+            services?: string[] | null;
         };
         NewWorktree: {
             agent?: string | null;
@@ -336,6 +361,8 @@ export interface components {
             kind: components["schemas"]["NotificationKind"];
             /** Format: int64 */
             readAt: number | null;
+            /** @description Why a job failed. */
+            reason?: string;
             /** @description Empty for a job. */
             serviceId: string;
             /** @description As it was when the event happened, like `workspace_id`. `#<ticket>` for a job. */
@@ -345,7 +372,7 @@ export interface components {
             workspaceId: string;
         };
         /** @enum {string} */
-        NotificationKind: "service_exited" | "build_failed" | "job_awaiting_approval";
+        NotificationKind: "service_exited" | "build_failed" | "job_awaiting_approval" | "job_failed";
         /**
          * @description Who made a worktree, as far as the records and its path tell.
          * @enum {string}
@@ -538,6 +565,15 @@ export interface components {
         };
         /** @enum {string} */
         StepKind: "link" | "copy" | "exclude";
+        /**
+         * @description What a job did with a service of a support repository.
+         * @enum {string}
+         */
+        SupportOutcome: "reused" | "started" | "restarted";
+        SupportResult: {
+            outcome: components["schemas"]["SupportOutcome"];
+            serviceId: string;
+        };
         TaskItem: {
             actor?: string;
             /** @description The key of the event, so that a refetch never adds the same one twice. */

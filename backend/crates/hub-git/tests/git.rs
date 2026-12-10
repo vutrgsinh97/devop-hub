@@ -129,6 +129,21 @@ async fn a_detached_head_shows_the_start_of_its_commit() {
 }
 
 #[tokio::test]
+async fn head_is_the_full_id_of_the_commit_and_moves_with_a_pull() {
+    let fixture = fixture();
+    let hub = Git::new();
+    let first = git(&fixture.work, &["rev-parse", "HEAD"]);
+    assert_eq!(hub.head(&fixture.work).await, Ok(first.clone()));
+
+    commit(&fixture.other, "theirs", "1");
+    git_push(&fixture.other);
+    hub.pull(&fixture.work).await.unwrap();
+    let pulled = git(&fixture.other, &["rev-parse", "HEAD"]);
+    assert_ne!(pulled, first);
+    assert_eq!(hub.head(&fixture.work).await, Ok(pulled));
+}
+
+#[tokio::test]
 async fn branches_include_remote_only_ones_and_skip_origin_head() {
     let fixture = fixture();
     git(&fixture.other, &["push", "origin", "HEAD:refs/heads/uat"]);

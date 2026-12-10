@@ -10,6 +10,7 @@ export function exitDetail({ detail }: ProcessNotification): string {
 export function processNotificationText(notification: ProcessNotification): string {
   const { kind, serviceName, ticket } = notification;
   if (kind === "job_awaiting_approval") return `#${ticket} waits for approval`;
+  if (kind === "job_failed") return `#${ticket} job failed`;
   if (kind === "build_failed") return `${serviceName} build failed`;
   return `${serviceName} stopped unexpectedly (${exitDetail(notification)})`;
 }

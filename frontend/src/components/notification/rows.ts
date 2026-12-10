@@ -1,4 +1,5 @@
 import {
+  CircleX,
   FilePlus,
   GitPullRequest,
   Hammer,
@@ -65,6 +66,7 @@ const eventIcons: Record<ProcessNotification["kind"], LucideIcon> = {
   service_exited: TriangleAlert,
   build_failed: Hammer,
   job_awaiting_approval: ListOrdered,
+  job_failed: CircleX,
 };
 
 /**
@@ -95,7 +97,7 @@ export function serviceRows(
       title: processNotificationText(latest),
       repeats: group.length,
       source: "Services",
-      detail: latest.detail ? exitDetail(latest) : undefined,
+      detail: latest.detail ? exitDetail(latest) : latest.reason,
       time: latest.createdAt,
       onSelect: () => onSelect(latest, unread ? group.map((event) => event.id) : []),
     };

@@ -72,7 +72,7 @@ export default function App() {
    * service, unless that was removed since.
    */
   function openService({ kind, jobId, workspaceId, serviceId }: ProcessNotification) {
-    if (kind === "job_awaiting_approval") {
+    if (kind === "job_awaiting_approval" || kind === "job_failed") {
       navigate({ kind: "queue", jobId });
       return;
     }

@@ -1,5 +1,6 @@
 //! Events worth telling the user about: a service that ended on its own, a failed build
-//! and a job that waits for approval. They are recorded whether or not a page is open.
+//! and a job that waits for approval or failed. They are recorded whether or not a page is
+//! open.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -37,6 +38,7 @@ pub(crate) enum Kind {
     ServiceExited,
     BuildFailed,
     JobAwaitingApproval,
+    JobFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -56,6 +58,10 @@ pub(crate) struct Notification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub ticket: Option<u64>,
+    /// Why a job failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
     /// How the service or the build command ended.
     #[schema(required = true)]
     pub detail: Option<ExitReason>,
@@ -172,14 +178,32 @@ impl Notifications {
     }
 
     pub fn job_awaiting_approval(&self, workspace_id: &str, job_id: &str, ticket: u64) {
+        let kind = Kind::JobAwaitingApproval;
+        self.add_for_job(kind, workspace_id, job_id, ticket, None);
+    }
+
+    pub fn job_failed(&self, workspace_id: &str, job_id: &str, ticket: u64, reason: &str) {
+        let reason = Some(reason.to_owned());
+        self.add_for_job(Kind::JobFailed, workspace_id, job_id, ticket, reason);
+    }
+
+    fn add_for_job(
+        &self,
+        kind: Kind,
+        workspace_id: &str,
+        job_id: &str,
+        ticket: u64,
+        reason: Option<String>,
+    ) {
         self.add(Notification {
             id: new_id("ntf"),
-            kind: Kind::JobAwaitingApproval,
+            kind,
             service_id: String::new(),
             service_name: format!("#{ticket}"),
             workspace_id: workspace_id.to_owned(),
             job_id: Some(job_id.to_owned()),
             ticket: Some(ticket),
+            reason,
             detail: None,
             created_at: now_ms(),
             read_at: None,
@@ -307,6 +331,7 @@ pub(crate) fn record(
                         workspace_id,
                         job_id: None,
                         ticket: None,
+                        reason: None,
                         detail,
                         created_at: now_ms(),
                         read_at: None,
@@ -477,6 +502,7 @@ mod tests {
             workspace_id: "ws".to_owned(),
             job_id: None,
             ticket: None,
+            reason: None,
             detail: None,
             created_at,
             read_at: None,

@@ -265,6 +265,30 @@ Technical defaults (coder's choice, not asked of the user):
 - A job keeps its worktree from being removed until it is over. A workspace with a job under way cannot be removed;
   removing one cancels its waiting jobs.
 
+#### Support repos
+Repositories a test needs that have no diff run from the user's main checkout on the latest `uat`.
+
+Decisions (user, 2026-12-10, locked with the plan):
+- A `run` job takes `support: [{repo, services?}]`: `repo` is a main checkout, no worktree; without `services`, every
+  service of the workspace in it. Answered 400: a repo in both `repos` and `support`, a support repo with no service of
+  the workspace, `support` with `kind: build`, an unknown repo.
+- Before anything is copied, every support repo is fetched and must be on `uat` (not detached), following
+  `origin/uat`, with no changed or untracked file and no commit ahead. Otherwise the job is `failed` with the reason.
+  The hub never switches its branch. Then `git pull --ff-only`.
+- A running service is reused if a job last built and started it from the commit `HEAD` is on. Otherwise (stopped,
+  unknown, or another commit) it is built, if it has a build command, then started or restarted. The commits are kept
+  in `support.json` in the data folder.
+- Support services are held while the job is active, `ready` waits for them too, and one that exits fails the job.
+  At the job's end they are left running.
+- A job waits while another active job has its support repo, in `repos` or in `support`.
+- Every failed job is in the notification bell with its reason; the row opens the Queue page.
+
+Technical defaults (coder's choice, not asked of the user):
+- A job also waits while its repo with a diff is a support repo of an active job.
+- A support service keeps running while it is built. If the job is cancelled or fails before the service is started
+  again and it is left without a process, it is started from the checkout without a build, unless the user stopped it.
+- What a service was built from is forgotten when a job begins to build or start it, and recorded once it is started.
+
 ### Architecture rework: one daemon, many clients (user, 2026-12-10)
 - The web UI is only one way to show the app; later clients: a macOS app shown in the MacBook notch
   (user: "làm 1 app gọi cho hiển thị ở Notch Macbook của anh thay vì a phải vào web như hiện tại"), later a phone.
