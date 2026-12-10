@@ -11,6 +11,7 @@ mod notifications;
 mod records;
 mod router;
 mod services;
+mod setup;
 mod shared_env;
 mod state;
 mod tasks;

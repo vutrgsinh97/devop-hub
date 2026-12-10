@@ -146,7 +146,7 @@ create and remove calls below; the rest of agent access stays in the backlog.
   (400); git already has a worktree registered at the folder, also a prunable one (409).
 - The hub runs `git fetch` first; if that fails nothing is created (2a).
 - No token, like the rest of the API: any local process can create and remove (3a).
-- Nothing is done for node_modules (4a).
+- Nothing is done for node_modules (4a). Changed by stage 3a below.
 - Record: `worktree-records.json` in the data folder (path, repo, ticket, agent, base, createdAt). Dropped when the
   worktree is removed through the hub; if it vanished another way it is listed in `gone` of `GET /api/worktrees`.
 - Removal is `POST /api/worktrees/remove {path}` with every stage-1 guard; agents use it when the ticket is done.
@@ -159,6 +159,50 @@ curl -sS -X POST http://127.0.0.1:7788/api/worktrees \
   -H 'Content-Type: application/json' \
   -d '{"repo":"/path/to/repo","ticket":"1234","base":"origin/uat","agent":"coder-1234"}'
 ```
+
+### Worktrees (stage 3a)
+One worktree per ticket, ready to work in (user, 2026-12-10, accepted with the plan). The job queue for build and UI
+checks is stage 3b, not built yet.
+- `POST /api/worktrees` with `{repo, ticket, base, branch?, agent?, setup?}` gets or creates. If the hub made a worktree
+  for the same repo and ticket and git still lists it, it answers 200 with it, in the same shape as the 201: nothing is
+  fetched or added, and `base`, `branch` and `agent` of the request are not applied (user, 2026-12-10, accepted with the
+  plan).
+- If that worktree is no longer listed and `branch` exists locally, it fetches and checks that branch out again in the
+  ticket's folder (no `-b`, no `--force`), keeps the record and answers 201. Without such a branch it creates from `base`
+  as in stage 2 (user, 2026-12-10, accepted with the plan).
+- A folder deleted by hand stays registered in git as prunable, so the request is refused (409) until someone runs
+  `git worktree prune`; the hub does not run it.
+- Setup (`setup`, default true; after a create and on a 200) fills only what is missing and never overwrites (user,
+  2026-12-10, accepted with the plan): a link to each `node_modules` folder of the main worktree and a copy of each
+  `.env*` file that git ignores there, where the folder around it exists in the new worktree. Not searched: `.git`,
+  `node_modules`, build folders (`.next`, `target`, `build`, `dist`, `out`, `coverage`), other checkouts, and folders
+  more than 6 levels down (technical defaults).
+- The answer has `setup: [{path, kind: "link"|"copy"|"exclude", ok, error?}]`, `path` relative to the worktree. A
+  failed step does not fail the request. File contents are never logged or answered.
+- A repository that ignores `node_modules/` (with the slash) does not ignore the link. So for each link setup makes,
+  the hub appends the path, anchored to the repository root (such as `/node_modules`), to the repository's local
+  `info/exclude` in the git common folder, unless that line is there; other lines are never changed (user, 2026-12-10).
+  A step with `kind: "exclude"` is answered only when that fails.
+- Remove does not count a link that setup made, still pointing to the same folder of the main worktree, as a change
+  (user, 2026-12-10); the hub unlinks it right before `git worktree remove` and links it again if that fails. Any other
+  change still refuses Remove, as does anything else found where setup made a link, such as a real folder, although git
+  ignores it. The record keeps which links setup made (`links`).
+- After a Remove through the hub, asking for the same ticket with a `branch` that exists locally checks that branch out
+  (no `-b`, no `--force`), 201 with a new record; a branch only on `origin` stays refused (user, 2026-12-10). The hub
+  remembers the removed tickets in `worktree-removed.json` in the data folder.
+- An ignored `.env*` file is copied only if git ignores that path in the new worktree too; otherwise the step is
+  reported with `ok: false` and the reason (user, 2026-12-10).
+- Two calls for the same repo and ticket at once: the second waits for the first and gets the same worktree, 200 (user,
+  2026-12-10).
+- A worktree that is being removed, or that git has locked as `initializing` (still being added, or left half made), is
+  refused with 409 and gets no setup (user, 2026-12-10).
+- `.npmrc` is not copied (user, 2026-12-10).
+- Worktrees stay until the user clicks Remove or asks an agent to remove them (user, 2026-12-10).
+- Accepted (user, 2026-12-10, review r3 R7): once a `node_modules` path is in `info/exclude`, Remove also deletes a
+  link, file or folder there that the hub did not make (a link's target is kept), as with other ignored files.
+  Something else than the hub's own link at a recorded link path refuses Remove and names the path.
+- Later, in stage 3b (user, 2026-12-10, review r3 R9): an exclude line that failed or is missing is not written again
+  yet.
 
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.

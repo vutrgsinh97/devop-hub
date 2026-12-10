@@ -597,7 +597,7 @@ async fn a_clean_worktree_is_removed_with_its_ignored_files() {
     fs::write(path.join(".env"), "SECRET=1").unwrap();
 
     let hub = Git::new();
-    assert_eq!(hub.remove_worktree(&fixture.work, &path).await, Ok(()));
+    assert_eq!(hub.remove_worktree(&fixture.work, &path, &[]).await, Ok(()));
     assert!(!path.exists());
     assert_eq!(hub.worktrees(&fixture.work).await.unwrap().len(), 1);
 }
@@ -607,7 +607,7 @@ async fn refused(fixture: &Fixture, path: &Path) -> Error {
     let hub = Git::new();
     let before = hub.worktrees(&fixture.work).await.unwrap();
     let error = hub
-        .remove_worktree(&fixture.work, path)
+        .remove_worktree(&fixture.work, path, &[])
         .await
         .expect_err("the removal must be refused");
     assert_eq!(hub.worktrees(&fixture.work).await.unwrap(), before);
@@ -621,7 +621,7 @@ async fn the_main_worktree_is_not_removed() {
     assert_eq!(refused(&fixture, &fixture.work).await, Error::MainWorktree);
     // Also when asked from another worktree.
     assert_eq!(
-        Git::new().remove_worktree(&path, &fixture.work).await,
+        Git::new().remove_worktree(&path, &fixture.work, &[]).await,
         Err(Error::MainWorktree)
     );
 }
@@ -670,6 +670,83 @@ async fn untracked_files_are_kept_even_if_status_is_set_to_hide_them() {
 }
 
 #[tokio::test]
+async fn only_the_links_named_by_the_caller_to_the_main_worktree_are_no_changes() {
+    let fixture = fixture();
+    // The slash keeps the pattern from matching a link.
+    commit(&fixture.work, ".gitignore", "node_modules/\n");
+    git_push(&fixture.work);
+    let path = add_worktree(&fixture, "_wt-1");
+    let modules = fixture.work.join("node_modules");
+    fs::create_dir_all(&modules).unwrap();
+    fs::write(modules.join("dep.js"), "kept").unwrap();
+    let link = path.join("node_modules");
+    let named = [PathBuf::from("node_modules")];
+    let hub = Git::new();
+    let remove = |links: &'static [&str]| {
+        let links: Vec<PathBuf> = links.iter().map(PathBuf::from).collect();
+        let (hub, root, path) = (hub.clone(), fixture.work.clone(), path.clone());
+        async move { hub.remove_worktree(&root, &path, &links).await }
+    };
+
+    symlink(&modules, &link).unwrap();
+    assert_eq!(remove(&[]).await, Err(Error::Dirty));
+    assert_eq!(remove(&["other"]).await, Err(Error::Dirty));
+
+    // A link that leads elsewhere is not the hub's, and is named in the refusal.
+    fs::remove_file(&link).unwrap();
+    symlink(&fixture.other, &link).unwrap();
+    assert_eq!(
+        remove(&["node_modules"]).await,
+        Err(Error::NotHubLink("node_modules".into()))
+    );
+    fs::remove_file(&link).unwrap();
+    symlink(&modules, &link).unwrap();
+
+    fs::write(path.join("untracked"), "x").unwrap();
+    assert_eq!(remove(&["node_modules"]).await, Err(Error::Dirty));
+
+    // Git refuses here after the link was taken away, which must then come back.
+    git(
+        &fixture.work,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    let refused = remove(&["node_modules"]).await;
+    assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+    assert_eq!(fs::read_link(&link).unwrap(), modules);
+
+    fs::remove_file(path.join("untracked")).unwrap();
+    assert_eq!(
+        hub.remove_worktree(&fixture.work, &path, &named).await,
+        Ok(())
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(modules.join("dep.js")).unwrap(), "kept");
+}
+
+#[tokio::test]
+async fn a_path_is_excluded_in_every_worktree_even_with_pattern_characters() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    let info = fixture.work.join(".git/info");
+    fs::remove_dir_all(&info).unwrap();
+    let hub = Git::new();
+    let odd = Path::new("[id]/node_modules");
+
+    // Asked from either worktree, the one file of the repository is written.
+    hub.exclude(&fixture.work, odd).await.unwrap();
+    hub.exclude(&path, odd).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(info.join("exclude")).unwrap(),
+        "/\\[id]/node_modules\n"
+    );
+    assert!(hub.is_ignored(&path, &path.join(odd)).await.unwrap());
+    // Neither what the brackets would match nor the same name deeper down.
+    for other in ["i/node_modules", "deeper/[id]/node_modules"] {
+        assert!(!hub.is_ignored(&path, &path.join(other)).await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn a_detached_head_that_no_ref_contains_is_not_removed() {
     let fixture = fixture();
     let path = add_worktree(&fixture, "_wt-1");
@@ -678,7 +755,7 @@ async fn a_detached_head_that_no_ref_contains_is_not_removed() {
 
     git(&path, &["branch", "kept"]);
     assert_eq!(
-        Git::new().remove_worktree(&fixture.work, &path).await,
+        Git::new().remove_worktree(&fixture.work, &path, &[]).await,
         Ok(())
     );
 }
@@ -716,7 +793,7 @@ async fn a_worktree_with_another_one_inside_is_not_removed() {
     let hub = Git::new();
     let listed = hub.worktrees(&fixture.work).await.unwrap();
     let row = listed.iter().find(|w| w.path == outer).unwrap();
-    assert_eq!(hub.inspect(row, &listed).await.refusal, Some(nested));
+    assert_eq!(hub.inspect(row, &listed, &[]).await.refusal, Some(nested));
 }
 
 #[tokio::test]
@@ -754,7 +831,7 @@ async fn a_linked_folder_is_removed_as_a_link_and_its_target_stays() {
     symlink(&shared, path.join("node_modules")).unwrap();
 
     assert_eq!(
-        Git::new().remove_worktree(&fixture.work, &path).await,
+        Git::new().remove_worktree(&fixture.work, &path, &[]).await,
         Ok(())
     );
     assert!(!path.exists());

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,7 +10,7 @@ use hub_git::Git;
 use hub_supervisor::{Config, Supervisor};
 use hub_tasks::{Glab, RedmineConfig, SourceKind, TaskStore};
 use serde::Serialize;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{OwnedMutexGuard, broadcast, watch};
 
 use crate::error::ApiError;
 use crate::notifications::{self, Notifications};
@@ -88,6 +88,8 @@ pub struct App {
     removing: Arc<Mutex<BTreeSet<String>>>,
     /// The worktrees being removed, in which no service may be started.
     removing_worktrees: Arc<Mutex<BTreeSet<PathBuf>>>,
+    /// One lock per worktree folder; see [`App::worktree_turn`].
+    worktree_turns: Arc<Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
     pub(crate) watched: Watched,
     /// Of the worktrees the hub created.
     pub(crate) records: Records,
@@ -135,6 +137,7 @@ impl App {
             secret_changes: Arc::default(),
             removing: Arc::default(),
             removing_worktrees: Arc::default(),
+            worktree_turns: Arc::default(),
             watched,
             records,
             data_dir: options.data_dir,
@@ -211,6 +214,24 @@ impl App {
             app: self,
             path: path.to_owned(),
         })
+    }
+
+    /// `path` must come from `hub_git::resolve_path`.
+    pub(crate) fn is_worktree_being_removed(&self, path: &Path) -> bool {
+        self.removing_worktrees().contains(path)
+    }
+
+    /// Waits until nothing else creates, prepares or removes the worktree at `folder`,
+    /// which must come from `hub_git::resolve_path`.
+    pub(crate) async fn worktree_turn(&self, folder: &Path) -> OwnedMutexGuard<()> {
+        let turn = self
+            .worktree_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(folder.to_owned())
+            .or_default()
+            .clone();
+        turn.lock_owned().await
     }
 
     /// Asked with the registry held, before a service in `cwd` is started.

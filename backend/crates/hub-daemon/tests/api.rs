@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -2043,6 +2043,521 @@ async fn a_worktree_is_not_created_for_a_bad_request() {
     assert_eq!(status, refused, "{error}");
     assert!(text(&error["message"]).contains("fetch"), "{error}");
     assert!(!sandbox.home().join("_wt-4").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn asking_again_for_a_ticket_answers_the_same_worktree() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    let body = json!({"repo": main, "ticket": "5", "base": "origin/main", "branch": "topic",
+        "agent": "coder-1"});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["setup"], json!([]));
+    let folder = sandbox.home().join("_wt-5/web");
+
+    // Neither fetched nor added again, so an unreachable remote does not matter.
+    git(
+        &main,
+        &["remote", "set-url", "origin", "/nonexistent/origin.git"],
+    );
+    let again = json!({"repo": main, "ticket": 5, "base": "origin/nothing", "agent": "coder-2"});
+    let (status, found) = daemon.post(WORKTREES, again).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    for field in ["path", "branch", "head", "agent", "createdAt", "origin"] {
+        assert_eq!(found[field], created[field], "{field}: {found}");
+    }
+    assert_eq!(found["setup"], json!([]));
+
+    // Deleted by hand: git keeps the stale entry, which only `git worktree prune` drops.
+    fs::remove_dir_all(&folder).unwrap();
+    let (status, error) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(text(&error["message"]).contains("registered"), "{error}");
+    assert!(!folder.exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_removed_folder_is_added_again_from_the_ticket_branch() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    let body = json!({"repo": main, "ticket": "5", "base": "origin/main", "branch": "topic",
+        "agent": "coder-1"});
+    let (status, created) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let folder = sandbox.home().join("_wt-5/web");
+    fs::write(folder.join("file"), "work").unwrap();
+    git(&folder, &["commit", "-am", "work"]);
+    // Behind the hub's back, so the record stays and git drops its entry.
+    git(&main, &["worktree", "remove", folder.to_str().unwrap()]);
+
+    let again = json!({"repo": main, "ticket": "5", "base": "origin/main", "branch": "topic",
+        "agent": "coder-2"});
+    let (status, restored) = daemon.post(WORKTREES, again).await;
+    assert_eq!(status, StatusCode::CREATED, "{restored}");
+    assert_eq!(restored["path"], json!(folder));
+    assert_eq!(restored["branch"], "topic");
+    assert_eq!(restored["agent"], "coder-1");
+    assert_eq!(restored["createdAt"], created["createdAt"]);
+    assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "work");
+
+    // Without a branch that is there, it is made from the base as a new one is.
+    git(&main, &["worktree", "remove", folder.to_str().unwrap()]);
+    let detached = json!({"repo": main, "ticket": "5", "base": "origin/main", "agent": "coder-2"});
+    let (status, made) = daemon.post(WORKTREES, detached).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["detached"], true);
+    assert_eq!(made["agent"], "coder-2");
+    assert_eq!(fs::read_to_string(folder.join("file")).unwrap(), "1");
+
+    git(&main, &["worktree", "remove", folder.to_str().unwrap()]);
+    let other = json!({"repo": main, "ticket": "5", "base": "origin/main", "branch": "next"});
+    let (status, made) = daemon.post(WORKTREES, other).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["branch"], "next");
+    let saved = fs::read(sandbox.root().join("data/worktree-records.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 1, "{saved}");
+    daemon.shut_down().await;
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+#[tokio::test]
+async fn setup_links_modules_and_copies_ignored_env_files_without_overwriting() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    // `.env.example` is tracked although a pattern matches it.
+    write(&main.join(".gitignore"), "node_modules\n.env*\nbuild\n");
+    write(&main.join(".env.example"), "A=");
+    write(&main.join("apps/ui/package.json"), "{}");
+    git(
+        &main,
+        &[
+            "add",
+            "-f",
+            ".gitignore",
+            ".env.example",
+            "apps/ui/package.json",
+        ],
+    );
+    git(&main, &["commit", "-m", "app"]);
+    write(&main.join("node_modules/dep/index.js"), "");
+    write(&main.join("node_modules/dep/node_modules/.env"), "");
+    write(&main.join("apps/ui/node_modules/dep.js"), "");
+    write(&main.join(".env.local"), "TOKEN=top-secret");
+    write(&main.join("apps/ui/.env"), "B=2");
+    // Not in the new worktree, or not searched.
+    write(&main.join("only-here/node_modules/dep.js"), "");
+    write(&main.join("only-here/.env"), "");
+    write(&main.join("build/.env"), "");
+
+    let body = json!({"repo": main, "ticket": "1", "base": "main", "setup": false});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["setup"], json!([]));
+    let folder = sandbox.home().join("_wt-1/web");
+    for missing in ["node_modules", "apps/ui/node_modules", ".env.local"] {
+        assert!(
+            folder.join(missing).symlink_metadata().is_err(),
+            "{missing}"
+        );
+    }
+
+    write(&folder.join("apps/ui/.env"), "B=mine");
+    let mut body = body;
+    body.as_object_mut().unwrap().remove("setup");
+    let (status, found) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(
+        found["setup"],
+        json!([
+            {"path": "apps/ui/node_modules", "kind": "link", "ok": true},
+            {"path": "node_modules", "kind": "link", "ok": true},
+            {"path": ".env.local", "kind": "copy", "ok": true},
+        ])
+    );
+    assert!(!found.to_string().contains("top-secret"), "{found}");
+    for linked in ["node_modules", "apps/ui/node_modules"] {
+        assert_eq!(
+            fs::read_link(folder.join(linked)).unwrap(),
+            main.join(linked)
+        );
+    }
+    assert!(!folder.join(".env.local").is_symlink());
+    assert_eq!(
+        fs::read_to_string(folder.join(".env.local")).unwrap(),
+        "TOKEN=top-secret"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("apps/ui/.env")).unwrap(),
+        "B=mine"
+    );
+    assert!(!folder.join("only-here").exists());
+    assert!(!folder.join("build").exists());
+    // What was added is ignored, so the worktree stays clean and can be removed.
+    assert_eq!(found["status"]["changes"], 0, "{found}");
+
+    // A step that fails is reported, and the worktree is answered all the same.
+    let locked = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(main.join(".env.local"), locked).unwrap();
+    fs::remove_file(folder.join(".env.local")).unwrap();
+    let (status, found) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let steps = found["setup"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{found}");
+    assert_eq!(steps[0]["ok"], false, "{found}");
+    assert!(!text(&steps[0]["error"]).is_empty(), "{found}");
+    assert!(!folder.join(".env.local").exists());
+    daemon.shut_down().await;
+}
+
+/// A clone whose committed `.gitignore` has `ignored`, watched, with `node_modules` and
+/// an `.env.local` in its main worktree.
+async fn app_with_modules(sandbox: &Sandbox, daemon: &Daemon, ignored: &str) -> PathBuf {
+    let main = clone_with_origin(sandbox, "web");
+    put(daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    write(&main.join(".gitignore"), ignored);
+    git(&main, &["add", ".gitignore"]);
+    git(&main, &["commit", "-m", "ignore"]);
+    write(&main.join("node_modules/dep.js"), "kept");
+    write(&main.join(".env.local"), "A=1");
+    main
+}
+
+fn assert_main_intact(main: &Path) {
+    let read = |name: &str| fs::read_to_string(main.join(name)).unwrap();
+    assert_eq!(read("node_modules/dep.js"), "kept");
+    assert_eq!(read(".env.local"), "A=1");
+}
+
+#[tokio::test]
+async fn the_links_of_setup_do_not_keep_a_worktree_from_being_removed() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    // The slash keeps the pattern from matching a link.
+    let main = app_with_modules(&sandbox, &daemon, "node_modules/\n.env*\n").await;
+    let body = json!({"repo": main, "ticket": "1", "base": "main", "branch": "topic",
+        "agent": "coder-1"});
+    let (status, created) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["setup"],
+        json!([
+            {"path": "node_modules", "kind": "link", "ok": true},
+            {"path": ".env.local", "kind": "copy", "ok": true},
+        ])
+    );
+    // The pattern does not match the link, so the hub excluded it.
+    assert_eq!(created["status"]["changes"], 0, "{created}");
+    assert_eq!(created["removeBlocked"], Value::Null, "{created}");
+    let folder = sandbox.home().join("_wt-1/web");
+    daemon.shut_down().await;
+
+    // Which links are the hub's is saved.
+    let daemon = sandbox.start().await;
+    write(&folder.join("notes"), "mine");
+    let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": folder})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(folder.join("node_modules").is_symlink());
+    fs::remove_file(folder.join("notes")).unwrap();
+    let (status, body) = daemon.post(REMOVE_WORKTREE, json!({"path": folder})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!folder.exists());
+    assert_main_intact(&main);
+
+    // The ticket's branch is checked out again, as a new worktree of the hub.
+    let again = json!({"repo": main, "ticket": "1", "base": "main", "branch": "topic",
+        "agent": "coder-2", "setup": false});
+    let (status, made) = daemon.post(WORKTREES, again).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["branch"], "topic");
+    assert_eq!(made["agent"], "coder-2");
+
+    // Another ticket gets no such leave to take a branch that exists.
+    let other = json!({"repo": main, "ticket": "2", "base": "main", "branch": "main"});
+    let (status, error) = daemon.post(WORKTREES, other).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn setup_excludes_its_links_once_and_keeps_the_other_lines() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules/\n.env*\n").await;
+    write(&main.join("apps/ui/package.json"), "{}");
+    git(&main, &["add", "apps"]);
+    git(&main, &["commit", "-m", "ui"]);
+    write(&main.join("apps/ui/node_modules/dep.js"), "");
+    // Without an end of line, which the first appended line must not join.
+    let exclude = main.join(".git/info/exclude");
+    write(&exclude, "# mine\n*.log");
+
+    for ticket in ["1", "2"] {
+        let body = json!({"repo": main, "ticket": ticket, "base": "main"});
+        let (status, created) = daemon.post(WORKTREES, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let steps = created["setup"].as_array().unwrap();
+        assert!(steps.iter().all(|step| step["ok"] == true), "{created}");
+        assert_eq!(created["status"]["changes"], 0, "{created}");
+        assert_eq!(created["removeBlocked"], Value::Null, "{created}");
+    }
+    assert_eq!(
+        fs::read_to_string(&exclude).unwrap(),
+        "# mine\n*.log\n/apps/ui/node_modules\n/node_modules\n"
+    );
+
+    // A nested link of the hub does not keep its worktree either.
+    let folder = sandbox.home().join("_wt-1/web");
+    assert!(folder.join("apps/ui/node_modules").is_symlink());
+    let (status, body) = daemon.post(REMOVE_WORKTREE, json!({"path": folder})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!folder.exists());
+    assert_main_intact(&main);
+    assert!(main.join("apps/ui/node_modules/dep.js").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_change_next_to_the_links_of_setup_or_in_their_place_keeps_the_worktree() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules/\n.env*\n").await;
+    let body = json!({"repo": main, "ticket": "1", "base": "main"});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let folder = sandbox.home().join("_wt-1/web");
+    let link = folder.join("node_modules");
+
+    let refused = async |what: &str| {
+        let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": folder})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {error}");
+        assert!(folder.exists(), "{what}");
+        assert_main_intact(&main);
+    };
+
+    write(&folder.join(".gitignore"), "node_modules/\n.env*\nmore\n");
+    refused("a modified file").await;
+    assert!(link.is_symlink());
+    git(&folder, &["checkout", "--", ".gitignore"]);
+
+    write(&folder.join("added"), "mine");
+    git(&folder, &["add", "added"]);
+    refused("a staged file").await;
+    assert!(link.is_symlink());
+    git(&folder, &["rm", "-f", "added"]);
+
+    fs::remove_file(&link).unwrap();
+    write(&link.join("own.js"), "mine");
+    refused("a folder in place of the link").await;
+    assert!(link.join("own.js").exists());
+    let (status, found) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(!found["removeBlocked"].is_null(), "{found}");
+
+    fs::remove_dir_all(&link).unwrap();
+    symlink(sandbox.home(), &link).unwrap();
+    refused("a link that leads elsewhere").await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn an_exclude_file_that_cannot_be_written_is_a_failed_step() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules/\n.env*\n").await;
+    let exclude = main.join(".git/info/exclude");
+    write(&exclude, "# mine\n");
+    fs::set_permissions(&exclude, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let body = json!({"repo": main, "ticket": "1", "base": "main"});
+    let (status, created) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let steps = created["setup"].as_array().unwrap();
+    let step = steps.iter().find(|step| step["kind"] == "exclude").unwrap();
+    assert_eq!(step["path"], "node_modules");
+    assert_eq!(step["ok"], false, "{created}");
+    assert!(!text(&step["error"]).is_empty(), "{created}");
+    // The link is there and known as the hub's, so only git's status counts it.
+    assert_eq!(created["status"]["changes"], 1, "{created}");
+    assert_eq!(created["removeBlocked"], Value::Null, "{created}");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_branch_only_on_the_remote_is_refused_after_a_removal_too() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    let body = json!({"repo": main, "ticket": "1", "base": "origin/main"});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let folder = sandbox.home().join("_wt-1/web");
+    let (status, removed) = daemon.post(REMOVE_WORKTREE, json!({"path": folder})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{removed}");
+
+    let mut body = body;
+    body["branch"] = json!("uat");
+    let (status, error) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(!folder.exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn an_env_file_the_new_worktree_does_not_ignore_is_not_copied() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    // Committed locally only, so a worktree of `origin/main` has no pattern for it.
+    let main = app_with_modules(&sandbox, &daemon, "node_modules\n.env*\n").await;
+    let body = json!({"repo": main, "ticket": "1", "base": "origin/main"});
+    let (status, created) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let steps = created["setup"].as_array().unwrap();
+    let copy = steps.iter().find(|step| step["kind"] == "copy").unwrap();
+    assert_eq!(copy["path"], ".env.local");
+    assert_eq!(copy["ok"], false, "{created}");
+    assert!(
+        text(&copy["error"]).contains("does not ignore"),
+        "{created}"
+    );
+    assert!(!sandbox.home().join("_wt-1/web/.env.local").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_second_call_for_a_ticket_waits_and_gets_the_same_worktree() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    // The first call is held at the end of its checkout.
+    let started = sandbox.root().join("hook.started");
+    let release = sandbox.root().join("hook.release");
+    let hooks = sandbox.folder("hooks");
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(
+        &main,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let body = json!({"repo": main, "ticket": "1", "base": "origin/main"});
+    let let_go = async {
+        wait_for_file(&started).await;
+        // Long enough for the second call to be waiting; it would else be answered 200 too.
+        sleep(Duration::from_millis(500)).await;
+        fs::write(&release, "").unwrap();
+    };
+    let second = async {
+        wait_for_file(&started).await;
+        let answer = daemon.post(WORKTREES, body.clone()).await;
+        assert!(
+            release.exists(),
+            "answered before the first one: {answer:?}"
+        );
+        answer
+    };
+    let (first, second, ()) = tokio::join!(daemon.post(WORKTREES, body.clone()), second, let_go);
+    assert_eq!(first.0, StatusCode::CREATED, "{first:?}");
+    assert_eq!(second.0, StatusCode::OK, "{second:?}");
+    assert_eq!(first.1["path"], second.1["path"]);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_half_made_worktree_is_not_answered_or_set_up() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox
+        .start_with(hub_git::Timeouts {
+            remove_worktree: Duration::from_secs(2),
+            ..hub_git::Timeouts::default()
+        })
+        .await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules\n.env*\n").await;
+    write(&main.join(".gitattributes"), "file filter=slow\n");
+    git(&main, &["add", ".gitattributes"]);
+    git(&main, &["commit", "-m", "filter"]);
+    // The checkout of the new worktree never ends, so git is killed in the middle of it.
+    git(&main, &["config", "filter.slow.smudge", "sleep 30"]);
+
+    let body = json!({"repo": main, "ticket": "1", "base": "main"});
+    let (status, error) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(text(&error["message"]).contains("recorded"), "{error}");
+
+    let (status, error) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(text(&error["message"]).contains("half made"), "{error}");
+    let folder = sandbox.home().join("_wt-1/web");
+    assert!(folder.join("node_modules").symlink_metadata().is_err());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_being_removed_is_not_answered_or_set_up() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = app_with_modules(&sandbox, &daemon, "node_modules\n.env*\n").await;
+    let body = json!({"repo": main, "ticket": "1", "base": "main", "setup": false});
+    let (status, created) = daemon.post(WORKTREES, body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let folder = sandbox.home().join("_wt-1/web");
+
+    // `git status` asks this hook, so the removal waits in its own check until released.
+    let waiting = sandbox.root().join("waiting");
+    let release = sandbox.root().join("release");
+    let hook = sandbox.root().join("gate.sh");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\nexit 1\n",
+            waiting.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&main, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+
+    let mut with_setup = body;
+    with_setup.as_object_mut().unwrap().remove("setup");
+    let (removal, ()) = tokio::join!(
+        daemon.post(REMOVE_WORKTREE, json!({"path": folder})),
+        async {
+            wait_for_file(&waiting).await;
+            let (status, error) = daemon.post(WORKTREES, with_setup).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{error}");
+            assert!(text(&error["message"]).contains("being removed"), "{error}");
+            assert!(folder.join("node_modules").symlink_metadata().is_err());
+            fs::write(&release, "").unwrap();
+        }
+    );
+    assert_eq!(removal.0, StatusCode::NO_CONTENT, "{removal:?}");
+    assert!(!folder.exists());
+    assert_main_intact(&main);
     daemon.shut_down().await;
 }
 

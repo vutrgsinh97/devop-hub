@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::App;
 use crate::error::{ApiError, ApiJson, ApiResult, blocking};
 use crate::records::Record;
+use crate::setup;
 use crate::workspaces::is_idle;
 
 /// Folders agents name `_wt-<ticket>` or `_wt-<ticket>-<suffix>`.
@@ -261,7 +262,10 @@ async fn view(
     listed: &[Worktree],
     record: Option<Record>,
 ) -> WorktreeView {
-    let inspection = app.git.inspect(&worktree, listed).await;
+    let links = record
+        .as_ref()
+        .map_or(&[][..], |record| record.links.as_slice());
+    let inspection = app.git.inspect(&worktree, listed, links).await;
     let last_commit_at = if worktree.prunable {
         None
     } else {
@@ -378,6 +382,15 @@ pub(crate) struct Create {
     base: String,
     branch: Option<String>,
     agent: Option<String>,
+    /// Whether to link `node_modules` and copy `.env*` files; yes if not said.
+    setup: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Ready {
+    #[serde(flatten)]
+    worktree: WorktreeView,
+    setup: Vec<setup::Step>,
 }
 
 fn requested_ticket(value: &Value) -> ApiResult<u64> {
@@ -388,11 +401,12 @@ fn requested_ticket(value: &Value) -> ApiResult<u64> {
     .ok_or_else(|| ApiError::bad_request("the ticket must be a number made of digits only"))
 }
 
-/// A new worktree for a ticket, in `_wt-<ticket>/<repo folder>` next to the main one.
+/// The worktree of a repository for a ticket: the one the hub made before (200), else a
+/// new one in `_wt-<ticket>/<repo folder>` next to the main one (201).
 pub(crate) async fn create(
     State(app): State<App>,
     ApiJson(body): ApiJson<Create>,
-) -> ApiResult<(StatusCode, Json<WorktreeView>)> {
+) -> ApiResult<(StatusCode, Json<Ready>)> {
     let ticket = requested_ticket(&body.ticket)?;
     let agent = body.agent.filter(|agent| !agent.is_empty());
     if agent
@@ -426,55 +440,219 @@ pub(crate) async fn create(
     };
     let folder = parent.join(format!("{TICKET_PREFIX}{ticket}")).join(name);
     let (base, branch) = (body.base, body.branch);
+    let with_setup = body.setup.unwrap_or(true);
     // In a task of its own: a request that is given up must not leave a worktree that is
     // cut short or has no record.
     let creation = tokio::spawn(async move {
-        let added = app
-            .git
-            .add_worktree(&main, &folder, &base, branch.as_deref())
-            .await;
-        // A worktree that is there despite the failure is the hub's too, so it is recorded.
-        let failure = match added {
-            Ok(()) => None,
-            Err(error @ hub_git::Error::WorktreeLeft { .. }) => Some(error),
-            Err(error) => return Err(error.into()),
+        let key = resolve_path(&folder);
+        // Before the wait too: a removal under way must not be waited out and undone.
+        refuse_while_removed(&app, &key)?;
+        let _turn = app.worktree_turn(&key).await;
+        refuse_while_removed(&app, &key)?;
+        let records = records_of(&app, &main, ticket);
+        let (status, worktree, listed, mut record) = match existing(&app, &main, &records).await? {
+            Some((worktree, listed, record)) => (StatusCode::OK, worktree, listed, record),
+            None => {
+                let wanted = Wanted {
+                    ticket,
+                    base,
+                    branch,
+                    agent,
+                };
+                let before = match records.into_iter().next() {
+                    Some(record) => Before::Gone(record),
+                    None if app.records.was_removed(&resolve_path(&main), ticket) => {
+                        Before::Removed
+                    }
+                    None => Before::Nothing,
+                };
+                let record = add(&app, &main, &folder, wanted, before).await?;
+                let listed = app.git.worktrees(&main).await?;
+                let worktree = listed
+                    .iter()
+                    .find(|worktree| resolve_path(&worktree.path) == record.path)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ApiError::internal(format!(
+                            "git does not list the new worktree: {}",
+                            folder.display()
+                        ))
+                    })?;
+                (StatusCode::CREATED, worktree, listed, record)
+            }
         };
-        let record = Record {
-            path: resolve_path(&folder),
-            repo: main.clone(),
-            ticket,
-            agent,
-            base,
-            created_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs()),
+        // Before the view, whose status then covers what was added.
+        let setup = if with_setup {
+            setup::run(&app.git, &main, &worktree.path).await?
+        } else {
+            Vec::new()
         };
-        app.records.add(record.clone()).map_err(|error| {
-            ApiError::internal(format!(
-                "the worktree was created at {}, but its record was not saved: {error:#}",
-                folder.display()
-            ))
-        })?;
-        if let Some(failure) = failure {
-            return Err(ApiError::refused(format!("{failure}\nIt was recorded.")));
-        }
-        let listed = app.git.worktrees(&main).await?;
-        let worktree = listed
-            .iter()
-            .find(|worktree| resolve_path(&worktree.path) == record.path)
-            .cloned()
-            .ok_or_else(|| {
-                ApiError::internal(format!(
-                    "git does not list the new worktree: {}",
-                    folder.display()
-                ))
-            })?;
-        let view = view(&app, worktree, &listed, Some(record)).await;
-        Ok((StatusCode::CREATED, Json(view)))
+        remember_links(&app, &mut record, &setup);
+        let worktree = view(&app, worktree, &listed, Some(record)).await;
+        Ok((status, Json(Ready { worktree, setup })))
     });
     creation
         .await
         .map_err(|error| ApiError::internal(format!("task failed: {error}")))?
+}
+
+/// `folder` must come from `resolve_path`.
+fn refuse_while_removed(app: &App, folder: &FsPath) -> ApiResult<()> {
+    if app.is_worktree_being_removed(folder) {
+        return Err(ApiError::conflict(format!(
+            "the worktree is being removed, ask again afterwards: {}",
+            folder.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Records the links setup has made, which a removal must know as the hub's own.
+fn remember_links(app: &App, record: &mut Record, steps: &[setup::Step]) {
+    let made: Vec<PathBuf> = steps
+        .iter()
+        .filter_map(setup::Step::linked)
+        .filter(|link| !record.links.iter().any(|known| known == link))
+        .map(FsPath::to_owned)
+        .collect();
+    if made.is_empty() {
+        return;
+    }
+    record.links.extend(made);
+    // Without it, the links stay excluded but count as changes no more, and the guard against
+    // something else at their path is lost.
+    if let Err(error) = app.records.add(record.clone()) {
+        tracing::warn!(
+            "cannot record the links in {}: {error:#}",
+            record.path.display()
+        );
+    }
+}
+
+/// What the hub created for this ticket in the repository of `main`.
+fn records_of(app: &App, main: &FsPath, ticket: u64) -> Vec<Record> {
+    let repo = resolve_path(main);
+    app.records
+        .all()
+        .into_iter()
+        .filter(|record| record.ticket == ticket && resolve_path(&record.repo) == repo)
+        .collect()
+}
+
+/// The recorded worktree that is still there, with all that git lists next to it.
+async fn existing(
+    app: &App,
+    main: &FsPath,
+    records: &[Record],
+) -> ApiResult<Option<(Worktree, Vec<Worktree>, Record)>> {
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let listed = app.git.worktrees(main).await?;
+    let found = records.iter().find_map(|record| {
+        let folder = resolve_path(&record.path);
+        let worktree = listed.iter().find(|worktree| {
+            !worktree.is_main
+                && !worktree.prunable
+                && worktree.path.is_dir()
+                && resolve_path(&worktree.path) == folder
+        })?;
+        Some((worktree.clone(), record.clone()))
+    });
+    if let Some((worktree, _)) = &found
+        && worktree.initializing
+    {
+        return Err(ApiError::conflict(format!(
+            "git has the worktree locked as initializing: it is still being added, or was left half made: {}",
+            worktree.path.display()
+        )));
+    }
+    Ok(found.map(|(worktree, record)| (worktree, listed, record)))
+}
+
+struct Wanted {
+    ticket: u64,
+    base: String,
+    branch: Option<String>,
+    agent: Option<String>,
+}
+
+/// What the hub knows of an earlier worktree for the same ticket.
+enum Before {
+    Nothing,
+    /// Its record, kept because it vanished behind the hub's back.
+    Gone(Record),
+    /// It was removed through the hub.
+    Removed,
+}
+
+/// Adds the worktree at `folder` and records it. After an earlier one, a branch that is
+/// asked for and is there locally is checked out again.
+async fn add(
+    app: &App,
+    main: &FsPath,
+    folder: &FsPath,
+    wanted: Wanted,
+    before: Before,
+) -> ApiResult<Record> {
+    // A worktree that is there despite a failure is the hub's too, so it is recorded.
+    let left = |added: hub_git::Result<bool>| match added {
+        Ok(done) => Ok((done, None)),
+        Err(error @ hub_git::Error::WorktreeLeft { .. }) => Ok((true, Some(error))),
+        Err(error) => Err(ApiError::from(error)),
+    };
+    let (restored, mut failure) = match (&before, &wanted.branch) {
+        (Before::Gone(_) | Before::Removed, Some(branch)) => {
+            left(app.git.add_worktree_of_branch(main, folder, branch).await)?
+        }
+        _ => (false, None),
+    };
+    if !restored {
+        let branch = wanted.branch.as_deref();
+        let added = app
+            .git
+            .add_worktree(main, folder, &wanted.base, branch)
+            .await;
+        (_, failure) = left(added.map(|()| true))?;
+    }
+    let path = resolve_path(folder);
+    let record = match &before {
+        // The folder is new, so none of the old links are in it.
+        Before::Gone(old) if restored => Record {
+            path,
+            links: Vec::new(),
+            ..old.clone()
+        },
+        _ => Record {
+            path,
+            repo: main.to_owned(),
+            ticket: wanted.ticket,
+            agent: wanted.agent,
+            base: wanted.base,
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            links: Vec::new(),
+        },
+    };
+    let unsaved = |error: anyhow::Error| {
+        ApiError::internal(format!(
+            "the worktree was created at {}, but its record was not saved: {error:#}",
+            folder.display()
+        ))
+    };
+    app.records.add(record.clone()).map_err(unsaved)?;
+    // One of the same folder has just been replaced.
+    if let Before::Gone(old) = before {
+        let old = resolve_path(&old.path);
+        if old != record.path {
+            app.records.forget(&old).map_err(unsaved)?;
+        }
+    }
+    if let Some(failure) = failure {
+        return Err(ApiError::refused(format!("{failure}\nIt was recorded.")));
+    }
+    Ok(record)
 }
 
 pub(crate) async fn remove(
@@ -510,9 +688,13 @@ pub(crate) async fn remove(
             }
             app.begin_worktree_removal(&folder)?
         };
-        app.git.remove_worktree(&repo.root, &path).await?;
+        // After the mark, which makes new requests refuse; one already preparing ends first.
+        let _turn = app.worktree_turn(&folder).await;
+        let links = app.records.of(&folder).map(|record| record.links);
+        let links = links.unwrap_or_default();
+        app.git.remove_worktree(&repo.root, &path, &links).await?;
         // The worktree is gone whatever happens to the record, which would then show so.
-        if let Err(error) = app.records.forget(&folder) {
+        if let Err(error) = app.records.removed_by_hub(&folder) {
             tracing::warn!("cannot drop the record of {}: {error:#}", folder.display());
         }
         Ok(StatusCode::NO_CONTENT)
@@ -533,6 +715,7 @@ mod tests {
             branch: branch.map(str::to_owned),
             detached: branch.is_none(),
             locked: false,
+            initializing: false,
             prunable: false,
             is_main,
         }
@@ -546,6 +729,7 @@ mod tests {
             agent: None,
             base: "origin/uat".into(),
             created_at: 1,
+            links: Vec::new(),
         }
     }
 

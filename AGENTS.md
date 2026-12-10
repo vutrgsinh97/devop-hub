@@ -12,10 +12,13 @@ Rules for agents working in this repo.
 - v0.0.3 = v0.0.1 (workspaces, sources and their processes) + v0.0.2 basic Git per source:
   status, fetch, checkout of an existing branch, pull fast-forward only + a Tasks menu that
   reads news from GitLab and Redmine (see docs/notes.md).
-- The git CLI runs only in hub-git. It may also run `git worktree list`; `git fetch` followed
-  by `git worktree add` of a new folder (no force), triggered by an API call, which agents may
-  make; and a guarded `git worktree remove` triggered by the user or an API call. No other Git
-  writes.
+- The git CLI runs only in hub-git. It may also run `git worktree list`; `git check-ignore`;
+  `git fetch` followed by `git worktree add` of a new folder (no force), triggered by an API
+  call, which agents may make; and a guarded `git worktree remove` triggered by the user or an
+  API call. No other Git writes.
+- The hub may link `node_modules` and copy ignored `.env*` files into worktrees it made (and,
+  later, into run folders), without overwriting. It may also append the link paths to the
+  repo's local `.git/info/exclude` (append only). No Git writes beyond those listed.
 - glab runs only in hub-tasks, GET requests only. Nothing is written to GitLab or Redmine.
 - The app's own API has no token; source secrets are kept only in the macOS Keychain.
 - Tests never reach a real GitLab or Redmine server or the real Keychain.

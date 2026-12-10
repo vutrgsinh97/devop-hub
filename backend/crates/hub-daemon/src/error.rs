@@ -135,6 +135,7 @@ impl From<hub_git::Error> for ApiError {
             Error::UnknownWorktree(_) => Self::not_found(message),
             Error::Busy => Self::conflict(message),
             Error::Dirty
+            | Error::NotHubLink(_)
             | Error::NoUpstream
             | Error::Timeout
             | Error::MainWorktree

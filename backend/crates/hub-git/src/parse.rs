@@ -65,6 +65,7 @@ pub(crate) fn worktrees(output: &str) -> Vec<Worktree> {
                 branch: None,
                 detached: false,
                 locked: false,
+                initializing: false,
                 prunable: false,
                 is_main: found.is_empty(),
             });
@@ -81,7 +82,10 @@ pub(crate) fn worktrees(output: &str) -> Vec<Worktree> {
             }
             "detached" => worktree.detached = true,
             // Both may be followed by a reason.
-            "locked" => worktree.locked = true,
+            "locked" => {
+                worktree.locked = true;
+                worktree.initializing = value == "initializing";
+            }
             "prunable" => worktree.prunable = true,
             _ => {}
         }
@@ -184,6 +188,7 @@ prunable gitdir file points to non-existent location
                 branch: Some("feature/x".into()),
                 detached: false,
                 locked: false,
+                initializing: false,
                 prunable: false,
                 is_main: true,
             }
