@@ -10,26 +10,40 @@ use axum::extract::{Path, State};
 use hub_discovery::repository_root;
 use hub_git::{Branch, GitStatus};
 use serde::{Deserialize, Serialize};
+use utoipa::openapi::Ref;
+use utoipa::openapi::schema::{Object, ObjectBuilder, OneOfBuilder, Schema, Type};
 
 use crate::App;
 use crate::error::{ApiError, ApiJson, ApiResult, blocking};
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct Branches {
     branches: Vec<Branch>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Checkout {
     branch: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct Statuses {
+    #[schema(schema_with = statuses_by_id)]
     sources: BTreeMap<String, Option<GitStatus>>,
     /// Only services that have a repository of their own.
+    #[schema(schema_with = statuses_by_id)]
     services: BTreeMap<String, Option<GitStatus>>,
+}
+
+/// Written by hand: the derive does not compile for a map with optional values.
+fn statuses_by_id() -> Object {
+    let status = OneOfBuilder::new()
+        .item(Object::with_type(Type::Null))
+        .item(Ref::from_schema_name("GitStatus"));
+    ObjectBuilder::new()
+        .additional_properties(Some(Schema::from(status)))
+        .build()
 }
 
 /// The saved path of a source, if it exists.

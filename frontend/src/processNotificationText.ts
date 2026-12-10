@@ -2,7 +2,8 @@ import type { ProcessNotification } from "@/types";
 
 /** How the service or the build command ended. */
 export function exitDetail({ detail }: ProcessNotification): string {
-  return detail?.signal ? `signal ${detail.signal}` : `code ${detail?.code}`;
+  if (detail && "signal" in detail) return `signal ${detail.signal}`;
+  return `code ${detail?.code}`;
 }
 
 /** What the bell and the macOS notification say. */

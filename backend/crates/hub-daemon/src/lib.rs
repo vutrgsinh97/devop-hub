@@ -1,6 +1,7 @@
 //! HTTP API of devops-hub: REST, server-sent events and the built web UI. Meant to be
 //! bound to the loopback address only.
 
+mod contract;
 mod error;
 mod events;
 mod folders;
@@ -28,6 +29,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
+pub use contract::openapi_json;
 pub use state::{App, BUILD_TIMEOUT, INSTALL_TIMEOUT, JOB_TIMEOUT, Options, TaskOptions};
 
 /// How long open connections get to finish after a shutdown was asked for.

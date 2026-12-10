@@ -12,11 +12,13 @@ pub const ISSUES_FILE: &str = "redmine-issues.json";
 const IDLE_KEPT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct ParentIssue {
     pub id: u64,
     /// Empty when Redmine did not show the parent.
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub tracker: Option<String>,
 }
 
@@ -33,29 +35,42 @@ pub struct Reread {
 
 /// What a card says about an issue.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct IssueInfo {
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub id: u64,
     /// Of the issue's page; it also tells two servers' equal numbers apart.
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub url: String,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub subject: String,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub project: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub tracker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub priority: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub assignee: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub parent: Option<ParentIssue>,
     /// Only the beginning, as written.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub description: Option<String>,
     /// `YYYY-MM-DD`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub due_date: Option<String>,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub updated_on: u64,
 }
 
@@ -132,6 +147,7 @@ fn unseen_urls(items: &[TaskItem]) -> HashSet<&str> {
 
 /// A saved issue with its items, newest first.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct IssueCard {
     #[serde(flatten)]

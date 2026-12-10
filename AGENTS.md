@@ -25,11 +25,13 @@ Rules for agents working in this repo.
 - glab runs only in hub-tasks, GET requests only. Nothing is written to GitLab or Redmine.
 - The app's own API has no token; source secrets are kept only in the macOS Keychain.
 - Tests never reach a real GitLab or Redmine server or the real Keychain.
+- Clients (the web UI, later a macOS notch app) only display; rules shared by clients live in the daemon (docs/notes.md "Architecture rework").
 
 ## Verify commands
 - Backend (in `backend/`): `cargo build`, `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, `cargo test`.
-- Frontend (in `frontend/`): `pnpm install`, `pnpm typecheck`, `pnpm build`.
+- Frontend (in `frontend/`): `pnpm install`, `pnpm gen:api` leaves no diff in `contract/` and
+  `src/api/schema.ts`, `pnpm typecheck`, `pnpm build`.
 
 ## Toolchain
 - Rust version is pinned by `backend/rust-toolchain.toml` (1.100.1). Do not change it

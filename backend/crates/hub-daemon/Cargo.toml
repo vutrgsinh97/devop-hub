@@ -2,17 +2,19 @@
 name = "hub-daemon"
 version.workspace = true
 edition.workspace = true
+# `src/bin/openapi.rs` is a second program; `cargo run` still means the daemon.
+default-run = "hub-daemon"
 
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 dirs.workspace = true
 futures-core.workspace = true
-hub-core.workspace = true
+hub-core = { workspace = true, features = ["schema"] }
 hub-discovery.workspace = true
-hub-git.workspace = true
+hub-git = { workspace = true, features = ["schema"] }
 hub-supervisor.workspace = true
-hub-tasks.workspace = true
+hub-tasks = { workspace = true, features = ["schema"] }
 nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,6 +22,7 @@ tokio = { workspace = true, features = ["net", "signal"] }
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+utoipa.workspace = true
 
 [dev-dependencies]
 nix.workspace = true

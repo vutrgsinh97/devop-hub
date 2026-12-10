@@ -24,7 +24,7 @@ pub(crate) const MAX_TAIL: usize = 10_000;
 type Accepted = ApiResult<(StatusCode, Json<RuntimeView>)>;
 
 /// The job that holds a service.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HeldBy {
     job_id: String,
@@ -32,12 +32,13 @@ pub(crate) struct HeldBy {
 }
 
 /// The live state of a service as the API tells it.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeView {
     #[serde(flatten)]
     runtime: ServiceRuntime,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     held_by: Option<HeldBy>,
 }
 
@@ -237,14 +238,14 @@ fn name_of(action: Action) -> &'static str {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Refused {
     service_id: String,
     message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct WorkspaceStop {
     stopping: Vec<String>,
     refused: Vec<Refused>,
@@ -329,7 +330,7 @@ pub(crate) struct Tail {
     tail: Option<usize>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct LogLines {
     lines: Vec<String>,
 }

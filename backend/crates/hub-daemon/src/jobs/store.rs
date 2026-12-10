@@ -21,7 +21,7 @@ const HISTORY_KEPT: usize = 20;
 const CHANGE_CAPACITY: usize = 64;
 const RESTARTED: &str = "daemon restarted";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum JobKind {
     /// Builds and runs the services until the agent is done with them.
@@ -30,7 +30,7 @@ pub(crate) enum JobKind {
     Build,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JobState {
     AwaitingApproval,
@@ -59,16 +59,18 @@ impl JobState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JobRepo {
     /// The main worktree.
+    #[schema(value_type = String)]
     pub repo: PathBuf,
     /// The ticket's worktree, which is copied into the run folder.
+    #[schema(value_type = String)]
     pub worktree: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JobBuild {
     pub service_id: String,
@@ -77,12 +79,13 @@ pub(crate) struct JobBuild {
     pub result: BuildResult,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
     pub id: String,
     pub workspace_id: String,
     pub ticket: u64,
+    #[schema(required = true)]
     pub agent: Option<String>,
     pub kind: JobKind,
     pub repos: Vec<JobRepo>,
@@ -90,25 +93,34 @@ pub(crate) struct Job {
     pub services: Vec<String>,
     pub state: JobState,
     /// Why it failed or was rejected.
+    #[schema(required = true)]
     pub reason: Option<String>,
     /// Milliseconds since the Unix epoch, like the other times.
     pub created_at: u64,
+    #[schema(required = true)]
     pub started_at: Option<u64>,
+    #[schema(required = true)]
     pub ready_at: Option<u64>,
     /// When a ready job times out.
+    #[schema(required = true)]
     pub expires_at: Option<u64>,
+    #[schema(required = true)]
     pub ended_at: Option<u64>,
     /// The results of its builds so far.
     #[serde(default)]
+    #[schema(required = true)]
     pub builds: Vec<JobBuild>,
     /// Services whose shared copy it stopped and starts again at its end.
     #[serde(default)]
+    #[schema(required = true)]
     pub stopped_shared: Vec<String>,
     /// Services it has started from the run folder and not stopped yet.
     #[serde(default)]
+    #[schema(required = true)]
     pub started: Vec<String>,
     /// What could not be put back at its end.
     #[serde(default)]
+    #[schema(required = true)]
     pub restore_errors: Vec<String>,
 }
 

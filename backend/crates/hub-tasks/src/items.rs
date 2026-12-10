@@ -28,6 +28,7 @@ const FIRST_LOOK_BACK_MS: u64 = 7 * DAY_MS;
 const SEEN_KEPT_MS: u64 = 30 * DAY_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     Review,
@@ -38,6 +39,7 @@ pub enum ItemKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
     /// The key of the event, so that a refetch never adds the same one twice.
@@ -50,12 +52,15 @@ pub struct TaskItem {
     pub url: String,
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub actor: Option<String>,
     /// GitLab only: what I am to the merge request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub role: Option<MrRole>,
     pub occurred_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(nullable = false))]
     pub seen_at: Option<u64>,
 }
 

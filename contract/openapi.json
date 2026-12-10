@@ -1,0 +1,2111 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "devops-hub API",
+    "description": "Generated from the daemon's types.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.0.3"
+  },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "ActionFailure": {
+        "type": "object",
+        "description": "An accepted action that failed later, when its request had already been answered.",
+        "required": [
+          "serviceId",
+          "action",
+          "message"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "serviceId": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Approval": {
+        "type": "object",
+        "required": [
+          "needsApproval"
+        ],
+        "properties": {
+          "needsApproval": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Branch": {
+        "type": "object",
+        "required": [
+          "name",
+          "remote",
+          "current"
+        ],
+        "properties": {
+          "current": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "boolean",
+            "description": "Only on the remote so far; checking it out creates the local branch."
+          }
+        }
+      },
+      "Branches": {
+        "type": "object",
+        "required": [
+          "branches"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            }
+          }
+        }
+      },
+      "BuildResult": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "integer"
+              },
+              "signal": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ok",
+              "finishedAt"
+            ],
+            "properties": {
+              "finishedAt": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Milliseconds since the Unix epoch.",
+                "minimum": 0
+              },
+              "interrupted": {
+                "type": "boolean",
+                "description": "The build was stopped, or the supervisor stopped while it ran, so it has no\noutcome. Such a build is not `ok`."
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            }
+          }
+        ],
+        "description": "Outcome of the last build. It is separate from the status: a failed build leaves the\nservice process as it was."
+      },
+      "CardRef": {
+        "type": "object",
+        "required": [
+          "source",
+          "url"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          },
+          "url": {
+            "type": "string",
+            "description": "Of the merge request or issue."
+          }
+        }
+      },
+      "Checkout": {
+        "type": "object",
+        "required": [
+          "branch"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string"
+          }
+        }
+      },
+      "Dir": {
+        "type": "object",
+        "required": [
+          "name",
+          "isGitRepo"
+        ],
+        "properties": {
+          "isGitRepo": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DirListing": {
+        "type": "object",
+        "required": [
+          "path",
+          "parent",
+          "dirs"
+        ],
+        "properties": {
+          "dirs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dir"
+            }
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`None` at the home folder: nothing above it can be browsed."
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "EventMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "runtimes"
+            ],
+            "properties": {
+              "runtimes": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RuntimeView"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "runtime"
+            ],
+            "properties": {
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeView"
+              },
+              "serviceId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "runtime"
+            ],
+            "properties": {
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeView"
+              },
+              "serviceId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "lines"
+            ],
+            "properties": {
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "serviceId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "lines"
+            ],
+            "properties": {
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "serviceId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/ActionFailure"
+          },
+          {
+            "$ref": "#/components/schemas/Notification"
+          },
+          {
+            "$ref": "#/components/schemas/Job",
+            "description": "A job as it is after a change of it."
+          }
+        ]
+      },
+      "ExitReason": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Signal name, such as `SIGKILL`.",
+            "required": [
+              "signal"
+            ],
+            "properties": {
+              "signal": {
+                "type": "string",
+                "description": "Signal name, such as `SIGKILL`."
+              }
+            }
+          }
+        ],
+        "description": "How a process ended: either it returned a code or a signal killed it."
+      },
+      "Folder": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "GitStatus": {
+        "type": "object",
+        "required": [
+          "branch",
+          "detached",
+          "upstream",
+          "ahead",
+          "behind",
+          "changes"
+        ],
+        "properties": {
+          "ahead": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Against the upstream as of the last fetch.",
+            "minimum": 0
+          },
+          "behind": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "branch": {
+            "type": "string",
+            "description": "For a detached `HEAD` the first 7 characters of the commit id."
+          },
+          "changes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Changed or untracked entries, as `git status` lists them: an untracked folder is one.",
+            "minimum": 0
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HeldBy": {
+        "type": "object",
+        "description": "The job that holds a service.",
+        "required": [
+          "jobId",
+          "ticket"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Info": {
+        "type": "object",
+        "required": [
+          "version",
+          "port",
+          "dataDir"
+        ],
+        "properties": {
+          "dataDir": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "IssueCard": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/IssueInfo"
+          },
+          {
+            "type": "object",
+            "required": [
+              "newNotes",
+              "newNoteAuthors",
+              "hidden",
+              "items"
+            ],
+            "properties": {
+              "hidden": {
+                "type": "boolean"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TaskItem"
+                }
+              },
+              "newNoteAuthors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "newNotes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "A saved issue with its items, newest first."
+      },
+      "IssueDetails": {
+        "type": "object",
+        "description": "One issue in full with its notes, read when asked for and not saved.",
+        "required": [
+          "id",
+          "subject",
+          "project",
+          "author",
+          "createdOn",
+          "updatedOn",
+          "notes"
+        ],
+        "properties": {
+          "assignee": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "createdOn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string",
+            "description": "All of it, as written."
+          },
+          "doneRatio": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "dueDate": {
+            "type": "string"
+          },
+          "estimatedHours": {
+            "type": "number",
+            "format": "double"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "description": "Oldest first."
+          },
+          "parent": {
+            "$ref": "#/components/schemas/ParentIssue"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`, like `due_date`."
+          },
+          "status": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "targetVersion": {
+            "type": "string"
+          },
+          "tracker": {
+            "type": "string"
+          },
+          "updatedOn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "IssueInfo": {
+        "type": "object",
+        "description": "What a card says about an issue.",
+        "required": [
+          "id",
+          "url",
+          "subject",
+          "project",
+          "updatedOn"
+        ],
+        "properties": {
+          "assignee": {
+            "type": "string",
+            "default": null
+          },
+          "description": {
+            "type": "string",
+            "description": "Only the beginning, as written.",
+            "default": null
+          },
+          "dueDate": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`.",
+            "default": null
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "default": 0,
+            "minimum": 0
+          },
+          "parent": {
+            "$ref": "#/components/schemas/ParentIssue",
+            "default": null
+          },
+          "priority": {
+            "type": "string",
+            "default": null
+          },
+          "project": {
+            "type": "string",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "default": null
+          },
+          "subject": {
+            "type": "string",
+            "default": ""
+          },
+          "tracker": {
+            "type": "string",
+            "default": null
+          },
+          "updatedOn": {
+            "type": "integer",
+            "format": "int64",
+            "default": 0,
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "Of the issue's page; it also tells two servers' equal numbers apart.",
+            "default": ""
+          }
+        }
+      },
+      "ItemKind": {
+        "type": "string",
+        "enum": [
+          "review",
+          "status",
+          "comment",
+          "issue",
+          "pipeline"
+        ]
+      },
+      "ItemView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TaskItem"
+          },
+          {
+            "type": "object",
+            "required": [
+              "hidden"
+            ],
+            "properties": {
+              "hidden": {
+                "type": "boolean",
+                "description": "Whether its card is hidden."
+              }
+            }
+          }
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id",
+          "workspaceId",
+          "ticket",
+          "agent",
+          "kind",
+          "repos",
+          "services",
+          "state",
+          "reason",
+          "createdAt",
+          "startedAt",
+          "readyAt",
+          "expiresAt",
+          "endedAt",
+          "builds",
+          "stoppedShared",
+          "started",
+          "restoreErrors"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "builds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobBuild"
+            },
+            "description": "The results of its builds so far."
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the Unix epoch, like the other times.",
+            "minimum": 0
+          },
+          "endedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a ready job times out.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "readyAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed or was rejected."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobRepo"
+            }
+          },
+          "restoreErrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What could not be put back at its end."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the services it acts on."
+          },
+          "started": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Services it has started from the run folder and not stopped yet."
+          },
+          "startedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "stoppedShared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Services whose shared copy it stopped and starts again at its end."
+          },
+          "ticket": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      },
+      "JobBuild": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BuildResult"
+          },
+          {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "serviceId": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "JobKind": {
+        "type": "string",
+        "enum": [
+          "run",
+          "build"
+        ]
+      },
+      "JobRepo": {
+        "type": "object",
+        "required": [
+          "repo",
+          "worktree"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "The main worktree."
+          },
+          "worktree": {
+            "type": "string",
+            "description": "The ticket's worktree, which is copied into the run folder."
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "awaiting_approval",
+          "queued",
+          "preparing",
+          "ready",
+          "ending",
+          "done",
+          "failed",
+          "rejected",
+          "cancelled",
+          "timed_out"
+        ]
+      },
+      "LogLines": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MrRole": {
+        "type": "string",
+        "description": "What I am to a merge request. The order is the one a row is tagged by when I am more\nthan one.",
+        "enum": [
+          "author",
+          "reviewer",
+          "assignee"
+        ]
+      },
+      "MrRoles": {
+        "type": "object",
+        "description": "Whose open merge requests are watched. All by default, also for settings saved before\nthis could be chosen.",
+        "required": [
+          "author",
+          "reviewer",
+          "assignee"
+        ],
+        "properties": {
+          "assignee": {
+            "type": "boolean",
+            "default": true
+          },
+          "author": {
+            "type": "boolean",
+            "default": true
+          },
+          "reviewer": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      },
+      "Name": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "NewJob": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "ticket",
+          "kind",
+          "repos"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobRepo"
+            }
+          },
+          "services": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Every service of the workspace in the repositories, if not said."
+          },
+          "ticket": {
+            "description": "Digits, as a string or a number."
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      },
+      "NewWorktree": {
+        "type": "object",
+        "required": [
+          "repo",
+          "ticket",
+          "base"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "type": "string"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "setup": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to link `node_modules` and copy `.env*` files; yes if not said."
+          },
+          "ticket": {
+            "description": "Digits, as a string or a number."
+          }
+        }
+      },
+      "Note": {
+        "type": "object",
+        "description": "A note of an issue, read when asked for and not saved.",
+        "required": [
+          "id",
+          "author",
+          "createdOn",
+          "text",
+          "isNew"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "createdOn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "isNew": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "NotesSeen": {
+        "type": "object",
+        "required": [
+          "noteId"
+        ],
+        "properties": {
+          "noteId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The newest note the user has been shown.",
+            "minimum": 0
+          }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "serviceId",
+          "serviceName",
+          "workspaceId",
+          "detail",
+          "createdAt",
+          "readAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the Unix epoch, like `read_at`.",
+            "minimum": 0
+          },
+          "detail": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExitReason",
+                "description": "How the service or the build command ended."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string",
+            "description": "Of a job only, like `ticket`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NotificationKind"
+          },
+          "readAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "serviceId": {
+            "type": "string",
+            "description": "Empty for a job."
+          },
+          "serviceName": {
+            "type": "string",
+            "description": "As it was when the event happened, like `workspace_id`. `#<ticket>` for a job."
+          },
+          "ticket": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      },
+      "NotificationKind": {
+        "type": "string",
+        "enum": [
+          "service_exited",
+          "build_failed",
+          "job_awaiting_approval"
+        ]
+      },
+      "Origin": {
+        "type": "string",
+        "description": "Who made a worktree, as far as the records and its path tell.",
+        "enum": [
+          "main",
+          "hub",
+          "claude",
+          "agent",
+          "other"
+        ]
+      },
+      "ParentIssue": {
+        "type": "object",
+        "required": [
+          "id",
+          "subject"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "subject": {
+            "type": "string",
+            "description": "Empty when Redmine did not show the parent."
+          },
+          "tracker": {
+            "type": "string"
+          }
+        }
+      },
+      "Read": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": "boolean"
+          },
+          "ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Ready": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorktreeView"
+          },
+          {
+            "type": "object",
+            "required": [
+              "setup"
+            ],
+            "properties": {
+              "setup": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Step"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Record": {
+        "type": "object",
+        "required": [
+          "path",
+          "repo",
+          "ticket",
+          "agent",
+          "base",
+          "createdAt"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In seconds since the Unix epoch.",
+            "minimum": 0
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The links setup made in it, relative to it."
+          },
+          "path": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string",
+            "description": "The main worktree of the repository."
+          },
+          "ticket": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Refetched": {
+        "type": "object",
+        "required": [
+          "newItems"
+        ],
+        "properties": {
+          "newItems": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Refused": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "serviceId": {
+            "type": "string"
+          }
+        }
+      },
+      "Reject": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "Remove": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "RepoView": {
+        "type": "object",
+        "required": [
+          "root",
+          "fromSource",
+          "watched",
+          "error",
+          "worktrees"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fromSource": {
+            "type": "boolean"
+          },
+          "root": {
+            "type": "string",
+            "description": "The main worktree, or the folder that was asked about if git failed there."
+          },
+          "watched": {
+            "type": "boolean"
+          },
+          "worktrees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorktreeView"
+            }
+          }
+        }
+      },
+      "Repos": {
+        "type": "object",
+        "required": [
+          "repos"
+        ],
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RuntimeView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ServiceRuntime"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "heldBy": {
+                "$ref": "#/components/schemas/HeldBy"
+              }
+            }
+          }
+        ],
+        "description": "The live state of a service as the API tells it."
+      },
+      "SecretValue": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "Seen": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SeenAll": {
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "cwd",
+          "run"
+        ],
+        "properties": {
+          "build": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Absolute path of the working folder, inside the source folder."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "Empty for a service that is not saved yet; the registry assigns it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "run": {
+            "type": "string",
+            "description": "Empty only in a suggestion; the registry refuses to save it."
+          }
+        }
+      },
+      "ServiceInside": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "ports"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/ServiceStatus"
+          }
+        }
+      },
+      "ServiceRuntime": {
+        "type": "object",
+        "description": "Live state of a service. It is never stored in the registry.",
+        "required": [
+          "status",
+          "ports",
+          "cpuPercent",
+          "ramMb"
+        ],
+        "properties": {
+          "cpuPercent": {
+            "type": "number",
+            "format": "float",
+            "description": "Summed over the process tree; 100 is one full core."
+          },
+          "lastBuild": {
+            "$ref": "#/components/schemas/BuildResult",
+            "description": "Cleared when the next build or run starts."
+          },
+          "lastRunAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the service process was last started by Run, Restart or Build + Restart, in\nmilliseconds since the Unix epoch. A build alone does not count.",
+            "minimum": 0
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Set while the service process is alive, also during a build.",
+            "minimum": 0
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Listening TCP ports of the process tree."
+          },
+          "ramMb": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Resident memory of the process tree, in MiB.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/ServiceStatus"
+          }
+        }
+      },
+      "ServiceStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "stopped"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "starting"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "running"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "stopping"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "building"
+                ]
+              }
+            }
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExitReason"
+              },
+              {
+                "type": "object",
+                "description": "The main process ended on its own.",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "exited"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "The main process ended on its own."
+          }
+        ],
+        "description": "What a service is doing now. It is never stored in the registry."
+      },
+      "ServiceView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Service"
+          },
+          {
+            "type": "object",
+            "required": [
+              "branch"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Set only for a service in another repository than its source."
+              }
+            }
+          }
+        ]
+      },
+      "Settings": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "roles": {
+            "$ref": "#/components/schemas/MrRoles"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "SharedEnv": {
+        "type": "object",
+        "required": [
+          "env"
+        ],
+        "properties": {
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Source": {
+        "type": "object",
+        "description": "A folder added to a workspace, under version control or not.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Empty for a source that is not saved yet; the registry assigns it."
+          },
+          "name": {
+            "type": "string",
+            "description": "Left blank on input, the registry uses the folder name."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the source folder."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            }
+          }
+        }
+      },
+      "SourceKind": {
+        "type": "string",
+        "enum": [
+          "gitlab",
+          "redmine"
+        ]
+      },
+      "SourceView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "path",
+          "services",
+          "branch"
+        ],
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Branches are never saved: they change without the daemon knowing."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceView"
+            }
+          }
+        }
+      },
+      "Statuses": {
+        "type": "object",
+        "required": [
+          "sources",
+          "services"
+        ],
+        "properties": {
+          "services": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/GitStatus"
+                }
+              ]
+            }
+          },
+          "sources": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/GitStatus"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Step": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "ok"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StepKind"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to the worktree."
+          }
+        }
+      },
+      "StepKind": {
+        "type": "string",
+        "enum": [
+          "link",
+          "copy",
+          "exclude"
+        ]
+      },
+      "TaskItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "kind",
+          "title",
+          "reason",
+          "url",
+          "project",
+          "occurredAt"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "The key of the event, so that a refetch never adds the same one twice."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "occurredAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MrRole",
+            "description": "GitLab only: what I am to the merge request."
+          },
+          "seenAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          },
+          "title": {
+            "type": "string",
+            "description": "Of the merge request or issue."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskSourceView": {
+        "type": "object",
+        "required": [
+          "source",
+          "enabled",
+          "unseen"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string",
+            "description": "GitLab only."
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "lastRefetchAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "roles": {
+            "$ref": "#/components/schemas/MrRoles",
+            "description": "GitLab only."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceKind"
+          },
+          "tokenSet": {
+            "type": "boolean"
+          },
+          "unseen": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "Redmine only, like `token_set`. The token itself is never sent."
+          }
+        }
+      },
+      "TicketSource": {
+        "type": "string",
+        "enum": [
+          "record",
+          "branch",
+          "folder"
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkspaceStop": {
+        "type": "object",
+        "required": [
+          "stopping",
+          "refused"
+        ],
+        "properties": {
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Refused"
+            }
+          },
+          "stopping": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "WorkspaceView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "sources",
+          "sharedEnv",
+          "secretEnvKeys",
+          "needsApproval"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "needsApproval": {
+            "type": "boolean"
+          },
+          "secretEnvKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names only: no answer ever carries a secret value.",
+            "uniqueItems": true
+          },
+          "sharedEnv": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            }
+          }
+        }
+      },
+      "Worktree": {
+        "type": "object",
+        "description": "One entry of `git worktree list`.",
+        "required": [
+          "path",
+          "head",
+          "branch",
+          "detached",
+          "locked",
+          "prunable",
+          "isMain"
+        ],
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`None` when detached or bare."
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "head": {
+            "type": "string",
+            "description": "The first 7 characters of the commit id; empty for a bare repository."
+          },
+          "isMain": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "As git reports it: how the folder was reached when it was added, which may by now\ndiffer from the disk. Compare folders through [`resolve_path`]."
+          },
+          "prunable": {
+            "type": "boolean",
+            "description": "Git can no longer find the folder or its link to the repository."
+          }
+        }
+      },
+      "WorktreeListing": {
+        "type": "object",
+        "required": [
+          "repos",
+          "gone"
+        ],
+        "properties": {
+          "gone": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "description": "Records of created worktrees that are no longer there."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoView"
+            }
+          }
+        }
+      },
+      "WorktreeView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Worktree"
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "origin",
+              "ticket",
+              "ticketSource",
+              "agent",
+              "createdAt",
+              "lastCommitAt",
+              "services",
+              "removeBlocked"
+            ],
+            "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The label given when the hub created it."
+              },
+              "createdAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "When the hub created it, in seconds since the Unix epoch.",
+                "minimum": 0
+              },
+              "lastCommitAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Of the `HEAD` commit, in seconds since the Unix epoch.",
+                "minimum": 0
+              },
+              "origin": {
+                "$ref": "#/components/schemas/Origin"
+              },
+              "removeBlocked": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why removing it would be refused."
+              },
+              "services": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ServiceInside"
+                }
+              },
+              "status": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ticket": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "ticketSource": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TicketSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

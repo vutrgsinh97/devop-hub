@@ -52,25 +52,32 @@ impl Drop for Held {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = TaskSourceView)]
 pub(crate) struct SourceView {
     source: SourceKind,
     enabled: bool,
     /// GitLab only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     host: Option<String>,
     /// GitLab only.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     roles: Option<MrRoles>,
     /// Redmine only, like `token_set`. The token itself is never sent.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     token_set: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     last_refetch_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     last_error: Option<String>,
     unseen: usize,
 }
@@ -144,7 +151,7 @@ pub(crate) async fn sources(State(app): State<App>) -> ApiResult<Json<Vec<Source
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Settings {
     enabled: bool,
     #[serde(default)]
@@ -181,7 +188,7 @@ pub(crate) async fn configure(
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Token {
     token: String,
 }
@@ -218,7 +225,7 @@ pub(crate) async fn remove_token(
     .await
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Refetched {
     new_items: usize,
@@ -373,7 +380,7 @@ pub(crate) async fn children(
     blocking(move || Ok(Json(browsing_client(&app)?.children(id)?))).await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NotesSeen {
     /// The newest note the user has been shown.
@@ -396,7 +403,7 @@ pub(crate) struct Filter {
     seen: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct ItemView {
     #[serde(flatten)]
     item: TaskItem,
@@ -421,7 +428,7 @@ pub(crate) async fn items(
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct CardRef {
     source: SourceKind,
     /// Of the merge request or issue.
@@ -444,7 +451,7 @@ pub(crate) async fn unhide_card(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Seen {
     ids: Vec<String>,
 }
@@ -457,7 +464,7 @@ pub(crate) async fn seen(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct SeenAll {
     source: SourceKind,
 }

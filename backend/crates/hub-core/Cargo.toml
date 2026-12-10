@@ -3,12 +3,17 @@ name = "hub-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# `ToSchema` on the types the API sends or accepts.
+schema = ["dep:utoipa"]
+
 [dependencies]
 dirs.workspace = true
 keyring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -23,8 +23,9 @@ const SKIPPED_DIRS: [&str; 7] = [
 /// How many folders below the main worktree are searched.
 const MAX_DEPTH: usize = 6;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = StepKind)]
 enum Kind {
     Link,
     Copy,
@@ -32,13 +33,15 @@ enum Kind {
     Exclude,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct Step {
     /// Relative to the worktree.
+    #[schema(value_type = String)]
     path: PathBuf,
     kind: Kind,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     error: Option<String>,
 }
 

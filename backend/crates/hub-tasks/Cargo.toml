@@ -3,6 +3,10 @@ name = "hub-tasks"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# `ToSchema` on the types the API sends or accepts.
+schema = ["dep:utoipa"]
+
 [dependencies]
 hub-core.workspace = true
 nix.workspace = true
@@ -10,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

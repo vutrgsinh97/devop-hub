@@ -1,3 +1,4 @@
+import type { components } from "@/api/schema";
 import { OFFLINE_MESSAGE } from "@/appInfo";
 import { toEntries, toEnv } from "@/env";
 import { absoluteCwd, relativeCwd } from "@/sources";
@@ -9,13 +10,11 @@ import type {
   GitTarget,
   Job,
   ListedTaskItem,
-  MrRoles,
   ProcessNotification,
   RedmineIssue,
   RedmineIssueDetails,
   RedmineIssueInfo,
   SavedService,
-  Service,
   ServiceAction,
   ServiceDraft,
   ServiceInfo,
@@ -27,6 +26,8 @@ import type {
   Workspace,
   WorktreeListing,
 } from "@/types";
+
+type Schemas = components["schemas"];
 
 /** An answer of the background service that refuses the request. */
 export class ApiError extends Error {
@@ -49,17 +50,9 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export interface DirListing {
-  path: string;
-  /** Null at the home folder: nothing above it can be browsed. */
-  parent: string | null;
-  dirs: { name: string; isGitRepo: boolean }[];
-}
+export type DirListing = Schemas["DirListing"];
 
-export interface StopResult {
-  stopping: string[];
-  refused: { serviceId: string; message: string }[];
-}
+export type StopResult = Schemas["WorkspaceStop"];
 
 const actionPaths: Record<ServiceAction, string> = {
   run: "run",
@@ -86,7 +79,7 @@ function parseJson(text: string): unknown {
   }
 }
 
-function isErrorBody(body: unknown): body is { error: string; message: string } {
+function isErrorBody(body: unknown): body is Schemas["ApiError"] {
   return typeof body === "object" && body !== null && "error" in body && "message" in body;
 }
 
@@ -137,7 +130,7 @@ function toService(
   root: string,
   draft: ServiceDraft,
   saved?: SavedService,
-): Omit<Service, "id" | "branch"> & { id?: string } {
+): Omit<Schemas["Service"], "id"> & { id?: string } {
   return {
     ...saved,
     name: draft.name.trim(),
@@ -203,7 +196,7 @@ export function removeSource(workspaceId: string, sourceId: string): Promise<voi
 }
 
 export async function scan(path: string): Promise<ServiceDraft[]> {
-  const services = await request<Omit<Service, "id" | "branch">[]>("POST", "/api/scan", { path });
+  const services = await request<Schemas["Service"][]>("POST", "/api/scan", { path });
   return services.map((service) => ({
     name: service.name,
     cwd: relativeCwd(path, service.cwd),
@@ -249,7 +242,7 @@ function gitPath(workspaceId: string, target: GitTarget): string {
 }
 
 export async function listBranches(workspaceId: string, target: GitTarget): Promise<GitBranch[]> {
-  const { branches } = await request<{ branches: GitBranch[] }>(
+  const { branches } = await request<Schemas["Branches"]>(
     "GET",
     `${gitPath(workspaceId, target)}/branches`,
   );
@@ -287,13 +280,13 @@ export function removeWorktree(path: string): Promise<void> {
 
 /** The folders watched besides the sources. */
 export async function listWatchedRepos(): Promise<string[]> {
-  const { repos } = await request<{ repos: string[] }>("GET", "/api/worktrees/repos");
+  const { repos } = await request<Schemas["Repos"]>("GET", "/api/worktrees/repos");
   return repos;
 }
 
 /** Replaces the whole watch list and returns it as saved. */
 export async function saveWatchedRepos(repos: string[]): Promise<string[]> {
-  const saved = await request<{ repos: string[] }>("PUT", "/api/worktrees/repos", { repos });
+  const saved = await request<Schemas["Repos"]>("PUT", "/api/worktrees/repos", { repos });
   return saved.repos;
 }
 
@@ -323,7 +316,7 @@ export function listNotifications(): Promise<ProcessNotification[]> {
   return request("GET", "/api/notifications");
 }
 
-export function markNotificationsRead(which: { ids: string[] } | { all: true }): Promise<void> {
+export function markNotificationsRead(which: Schemas["Read"]): Promise<void> {
   return request("POST", "/api/notifications/read", which);
 }
 
@@ -380,10 +373,7 @@ export function markAllTaskItemsSeen(source: TaskSourceName): Promise<void> {
   return request("POST", "/api/tasks/items/seen-all", { source });
 }
 
-export type TaskSourceSettings = { enabled: boolean } & (
-  | { host: string; roles: MrRoles }
-  | { url: string }
-);
+export type TaskSourceSettings = Schemas["Settings"];
 
 export function saveTaskSource(
   source: TaskSourceName,
@@ -401,6 +391,6 @@ export function removeRedmineToken(): Promise<void> {
   return request("DELETE", "/api/tasks/sources/redmine/token");
 }
 
-export function refetchTaskSource(source: TaskSourceName): Promise<{ newItems: number }> {
+export function refetchTaskSource(source: TaskSourceName): Promise<Schemas["Refetched"]> {
   return request("POST", `/api/tasks/sources/${source}/refetch`);
 }

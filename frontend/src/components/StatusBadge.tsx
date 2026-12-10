@@ -15,7 +15,7 @@ const styles: Record<ServiceStatus["state"], { label: string; dot: string }> = {
 function statusText(status: ServiceStatus): string {
   const { label } = styles[status.state];
   if (status.state !== "exited") return label;
-  return `${label} (${status.signal ?? status.code})`;
+  return `${label} (${"signal" in status ? status.signal : status.code})`;
 }
 
 /**

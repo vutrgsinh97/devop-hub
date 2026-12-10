@@ -29,26 +29,29 @@ const CLAUDE_FOLDER: &str = "/.claude/worktrees/";
 /// In characters.
 const AGENT_LABEL_LIMIT: usize = 100;
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = WorktreeListing)]
 pub(crate) struct Listing {
     repos: Vec<RepoView>,
     /// Records of created worktrees that are no longer there.
     gone: Vec<Record>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct RepoView {
     /// The main worktree, or the folder that was asked about if git failed there.
+    #[schema(value_type = String)]
     root: PathBuf,
     from_source: bool,
     watched: bool,
+    #[schema(required = true)]
     error: Option<String>,
     worktrees: Vec<WorktreeView>,
 }
 
 /// Who made a worktree, as far as the records and its path tell.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum Origin {
     Main,
@@ -58,7 +61,7 @@ enum Origin {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum TicketSource {
     Record,
@@ -66,27 +69,34 @@ enum TicketSource {
     Folder,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorktreeView {
     #[serde(flatten)]
     worktree: Worktree,
+    #[schema(required = true)]
     status: Option<GitStatus>,
     origin: Origin,
+    #[schema(required = true)]
     ticket: Option<u64>,
+    #[schema(required = true)]
     ticket_source: Option<TicketSource>,
     /// The label given when the hub created it.
+    #[schema(required = true)]
     agent: Option<String>,
     /// When the hub created it, in seconds since the Unix epoch.
+    #[schema(required = true)]
     created_at: Option<u64>,
     /// Of the `HEAD` commit, in seconds since the Unix epoch.
+    #[schema(required = true)]
     last_commit_at: Option<u64>,
     services: Vec<ServiceInside>,
     /// Why removing it would be refused.
+    #[schema(required = true)]
     remove_blocked: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 struct ServiceInside {
     id: String,
     name: String,
@@ -94,8 +104,9 @@ struct ServiceInside {
     ports: Vec<u16>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Remove {
+    #[schema(value_type = String)]
     path: PathBuf,
 }
 
@@ -377,8 +388,10 @@ pub(crate) async fn list(State(app): State<App>) -> ApiResult<Json<Listing>> {
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[schema(as = NewWorktree)]
 pub(crate) struct Create {
+    #[schema(value_type = String)]
     repo: PathBuf,
     /// Digits, as a string or a number.
     ticket: Value,
@@ -389,7 +402,7 @@ pub(crate) struct Create {
     setup: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct Ready {
     #[serde(flatten)]
     worktree: WorktreeView,

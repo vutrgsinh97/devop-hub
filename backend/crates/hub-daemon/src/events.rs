@@ -36,25 +36,31 @@ pub(crate) struct Watch {
     tail: Option<usize>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+// The schema does not read `rename_all_fields`, hence the renames on the fields.
+#[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(untagged, rename_all_fields = "camelCase")]
-enum Message {
+#[schema(as = EventMessage)]
+pub(crate) enum Message {
     Snapshot {
         runtimes: BTreeMap<String, RuntimeView>,
     },
     Status {
+        #[schema(rename = "serviceId")]
         service_id: String,
         runtime: RuntimeView,
     },
     Metrics {
+        #[schema(rename = "serviceId")]
         service_id: String,
         runtime: RuntimeView,
     },
     LogTail {
+        #[schema(rename = "serviceId")]
         service_id: String,
         lines: Vec<String>,
     },
     Log {
+        #[schema(rename = "serviceId")]
         service_id: String,
         lines: Vec<String>,
     },

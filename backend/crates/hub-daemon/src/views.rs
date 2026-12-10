@@ -11,27 +11,30 @@ use serde::Serialize;
 use crate::App;
 use crate::error::{ApiResult, blocking};
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceView {
     #[serde(flatten)]
     service: Service,
     /// Set only for a service in another repository than its source.
+    #[schema(required = true)]
     branch: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SourceView {
     id: String,
     name: String,
+    #[schema(value_type = String)]
     path: PathBuf,
     services: Vec<ServiceView>,
     /// Branches are never saved: they change without the daemon knowing.
+    #[schema(required = true)]
     branch: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceView {
     id: String,

@@ -34,8 +34,9 @@ use crate::worktrees::{checked_agent, repos, requested_ticket};
 /// The longest `wait` holds a request, in seconds.
 const MAX_WAIT: u64 = 10 * 60;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = NewJob)]
 pub(crate) struct Create {
     workspace_id: String,
     /// Digits, as a string or a number.
@@ -355,7 +356,7 @@ pub(crate) async fn approve(
     Ok(Json(find(&app, &id)?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Reject {
     reason: String,
 }

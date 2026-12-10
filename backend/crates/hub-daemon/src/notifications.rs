@@ -30,15 +30,16 @@ const MAX_KEPT: usize = 200;
 const KEPT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const PUSH_CAPACITY: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = NotificationKind)]
 pub(crate) enum Kind {
     ServiceExited,
     BuildFailed,
     JobAwaitingApproval,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Notification {
     pub id: String,
@@ -50,13 +51,17 @@ pub(crate) struct Notification {
     pub workspace_id: String,
     /// Of a job only, like `ticket`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub ticket: Option<u64>,
     /// How the service or the build command ended.
+    #[schema(required = true)]
     pub detail: Option<ExitReason>,
     /// Milliseconds since the Unix epoch, like `read_at`.
     pub created_at: u64,
+    #[schema(required = true)]
     pub read_at: Option<u64>,
 }
 
@@ -326,7 +331,7 @@ pub(crate) async fn list(State(app): State<App>) -> Json<Vec<Notification>> {
     Json(app.notifications.store().list(now_ms()))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Read {
     ids: Option<Vec<String>>,
     #[serde(default)]

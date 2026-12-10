@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::App;
 use crate::error::{ApiError, ApiJson, ApiQuery, ApiResult, blocking};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Folder {
+    #[schema(value_type = String)]
     path: PathBuf,
 }
 
@@ -50,15 +51,18 @@ pub(crate) struct Browse {
     path: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = DirListing)]
 pub(crate) struct Listing {
+    #[schema(value_type = String)]
     path: PathBuf,
     /// `None` at the home folder: nothing above it can be browsed.
+    #[schema(required = true, value_type = Option<String>)]
     parent: Option<PathBuf>,
     dirs: Vec<Dir>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct Dir {
     name: String,

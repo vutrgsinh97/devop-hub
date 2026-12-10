@@ -82,11 +82,13 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatus {
     /// For a detached `HEAD` the first 7 characters of the commit id.
     pub branch: String,
     pub detached: bool,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub upstream: Option<String>,
     /// Against the upstream as of the last fetch.
     pub ahead: u32,
@@ -96,6 +98,7 @@ pub struct GitStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
     pub name: String,
@@ -106,14 +109,17 @@ pub struct Branch {
 
 /// One entry of `git worktree list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {
     /// As git reports it: how the folder was reached when it was added, which may by now
     /// differ from the disk. Compare folders through [`resolve_path`].
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
     pub path: PathBuf,
     /// The first 7 characters of the commit id; empty for a bare repository.
     pub head: String,
     /// `None` when detached or bare.
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub branch: Option<String>,
     pub detached: bool,
     pub locked: bool,

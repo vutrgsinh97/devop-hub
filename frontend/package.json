@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
+    "gen:api": "(cd ../backend && cargo run -q -p hub-daemon --bin openapi -- ../contract/openapi.json) && openapi-typescript ../contract/openapi.json -o src/api/schema.ts --default-non-nullable false",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -26,6 +27,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "openapi-typescript": "^7.13.0",
     "shadcn": "^4.23.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"

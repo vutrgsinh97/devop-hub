@@ -10,7 +10,7 @@ use hub_core::ValidationError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub(crate) struct ApiError {
     #[serde(skip)]
     status: StatusCode,

@@ -14,19 +14,23 @@ use serde::{Deserialize, Serialize};
 const RECORDS_FILE: &str = "worktree-records.json";
 const REMOVED_FILE: &str = "worktree-removed.json";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Record {
+    #[schema(value_type = String)]
     pub path: PathBuf,
     /// The main worktree of the repository.
+    #[schema(value_type = String)]
     pub repo: PathBuf,
     pub ticket: u64,
+    #[schema(required = true)]
     pub agent: Option<String>,
     pub base: String,
     /// In seconds since the Unix epoch.
     pub created_at: u64,
     /// The links setup made in it, relative to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<String>)]
     pub links: Vec<PathBuf>,
 }
 

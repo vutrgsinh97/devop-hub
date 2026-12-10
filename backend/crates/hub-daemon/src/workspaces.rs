@@ -12,7 +12,7 @@ use crate::services::require_not_held;
 use crate::views::{SourceView, WorkspaceView};
 use crate::{App, jobs, shared_env, views};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct Name {
     name: String,
 }
@@ -79,7 +79,7 @@ fn require_idle_workspace(app: &App, workspace: Option<&Workspace>) -> ApiResult
     require_idle(app, sources.flat_map(|source| &source.services))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Approval {
     needs_approval: bool,

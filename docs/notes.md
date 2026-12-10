@@ -265,6 +265,21 @@ Technical defaults (coder's choice, not asked of the user):
 - A job keeps its worktree from being removed until it is over. A workspace with a job under way cannot be removed;
   removing one cancels its waiting jobs.
 
+### Architecture rework: one daemon, many clients (user, 2026-12-10)
+- The web UI is only one way to show the app; later clients: a macOS app shown in the MacBook notch
+  (user: "làm 1 app gọi cho hiển thị ở Notch Macbook của anh thay vì a phải vào web như hiện tại"), later a phone.
+- The daemon is the single source of truth: rules shared by all clients live in the daemon (allowed service
+  actions, Tasks refetch timer, merged notice feed and unread counts, grouping task items into cards, worktree
+  holds, saving env and secrets together). Clients keep display only: notice sentences, OS notifications,
+  theme, sorting and grouping for display, local search filter, days left, form checks for instant feedback
+  (the daemon still validates).
+- API types are generated from the Rust types (one contract for every client); no hand-written copies.
+- Tasks refetch and notifications need not run while no client is open (user, 2026-12-10: "Không").
+- The daemon runs only on this Mac for one user; Tailscale only when a device other than this Mac connects
+  (user, 2026-12-10).
+- Steps: plan in reports/devops-hub/active/2026-12-10-architecture-rework/plan-arch-rework.md (phases 0–3,
+  locked 2026-12-10). The notch app is a later, separate task.
+
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
   No Git writes by agents. Changed by Worktrees (stage 2) above: agents may create and remove worktrees through the
@@ -276,7 +291,8 @@ Technical defaults (coder's choice, not asked of the user):
 - Todo tab in Tasks: items the user adds by hand (user, 2026-12-07: after GitLab and Redmine).
 - Docker, deploy, tracking/monitoring, terminal in app, own managing agent, more Git (commit, push, stash).
 - Autostart at Mac login (launchd): only when the user says it is needed; not planned now.
-- Last of all: phone (responsive UI, private network e.g. Tailscale; ask the user then).
+- Notch app (macOS) as a client of the daemon (user, 2026-12-10); its own task after the architecture rework.
+- Last of all: phone, as another client of the daemon (private network e.g. Tailscale; ask the user then).
 
 ## Technical defaults (main's choice, user may skip)
 - Code-mode MCP: typed TypeScript SDK generated from Rust types; one MCP tool runs a short

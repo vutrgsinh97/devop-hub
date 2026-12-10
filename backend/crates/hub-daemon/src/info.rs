@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use axum::Json;
 use serde::Serialize;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Info {
     version: &'static str,
     port: u16,
+    #[schema(value_type = String)]
     data_dir: PathBuf,
 }
 

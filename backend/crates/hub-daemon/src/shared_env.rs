@@ -14,12 +14,12 @@ use crate::App;
 use crate::error::{ApiError, ApiJson, ApiResult, blocking};
 use crate::views::{self, WorkspaceView};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct SharedEnv {
     env: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub(crate) struct SecretValue {
     value: String,
 }

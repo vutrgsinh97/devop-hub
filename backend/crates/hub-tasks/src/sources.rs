@@ -10,6 +10,7 @@ use crate::{Error, FetchedIssue, IssueInfo, Result, TaskItem};
 pub const SOURCES_FILE: &str = "task-sources.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     Gitlab,
@@ -39,6 +40,7 @@ impl SourceKind {
 /// What I am to a merge request. The order is the one a row is tagged by when I am more
 /// than one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum MrRole {
     Author,
@@ -49,10 +51,14 @@ pub enum MrRole {
 /// Whose open merge requests are watched. All by default, also for settings saved before
 /// this could be chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(default)]
 pub struct MrRoles {
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub author: bool,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub reviewer: bool,
+    #[cfg_attr(feature = "schema", schema(required = true))]
     pub assignee: bool,
 }
 

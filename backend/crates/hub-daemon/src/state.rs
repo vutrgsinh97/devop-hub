@@ -77,7 +77,7 @@ struct KnownToken {
 }
 
 /// An accepted action that failed later, when its request had already been answered.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActionFailure {
     pub service_id: String,

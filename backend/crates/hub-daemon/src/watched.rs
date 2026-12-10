@@ -59,8 +59,9 @@ impl Watched {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub(crate) struct Repos {
+    #[schema(value_type = Vec<String>)]
     repos: Vec<PathBuf>,
 }
 

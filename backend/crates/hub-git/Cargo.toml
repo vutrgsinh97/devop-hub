@@ -3,11 +3,16 @@ name = "hub-git"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# `ToSchema` on the types the API sends or accepts.
+schema = ["dep:utoipa"]
+
 [dependencies]
 nix.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
