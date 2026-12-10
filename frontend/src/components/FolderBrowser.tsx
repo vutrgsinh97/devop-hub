@@ -26,6 +26,8 @@ import { useRequest } from "@/hooks/useRequest";
 import { folderName, normalizePath, plural } from "@/sources";
 
 interface FolderBrowserProps {
+  /** The text of the button that opens the dialog. */
+  label?: string;
   /** The typed path; browsing starts there if it is a known folder. */
   path: string;
   disabled: boolean;
@@ -34,8 +36,14 @@ interface FolderBrowserProps {
   onAddFolders: (folders: string[]) => void;
 }
 
-/** A "Browse…" button and the dialog it opens to pick one or several folders. */
-export function FolderBrowser({ path, disabled, onSelect, onAddFolders }: FolderBrowserProps) {
+/** A button and the dialog it opens to pick one or several folders. */
+export function FolderBrowser({
+  label = "Browse…",
+  path,
+  disabled,
+  onSelect,
+  onAddFolders,
+}: FolderBrowserProps) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -43,7 +51,7 @@ export function FolderBrowser({ path, disabled, onSelect, onAddFolders }: Folder
       <DialogTrigger asChild>
         <Button type="button" variant="outline" disabled={disabled}>
           <FolderOpen />
-          Browse…
+          {label}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85svh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg">

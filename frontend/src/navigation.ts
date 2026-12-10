@@ -3,10 +3,12 @@ import type { TaskSourceName } from "@/types";
 // Pages are switched by local state; there is no router.
 export type Page =
   | { kind: "overview" }
-  | { kind: "tasks"; tab?: TaskSourceName }
+  /** `issue`: address of a Redmine issue whose drawer opens. */
+  | { kind: "tasks"; tab?: TaskSourceName; issue?: string }
   | { kind: "workspaces" }
   | { kind: "workspace"; workspaceId: string; focus?: Focus }
   | { kind: "logs" }
+  | { kind: "worktrees" }
   | { kind: "settings" };
 
 /** What the workspace page should open and select, e.g. after a search. */

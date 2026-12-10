@@ -72,6 +72,74 @@ export interface GitTarget {
   name: string;
 }
 
+/** A hub service whose folder is inside a worktree. */
+export interface WorktreeService {
+  id: string;
+  name: string;
+  status: ServiceStatus;
+  ports: number[];
+}
+
+/** Who made a worktree, as far as the hub's records and its path tell. */
+export type WorktreeOrigin = "main" | "hub" | "claude" | "agent" | "other";
+
+export interface Worktree {
+  path: string;
+  /** Short commit id; empty for a bare repository. */
+  head: string;
+  /** Null when detached or bare. */
+  branch: string | null;
+  detached: boolean;
+  locked: boolean;
+  /** Git can no longer find its folder. */
+  prunable: boolean;
+  isMain: boolean;
+  /** Null if it cannot be read. */
+  status: GitStatus | null;
+  origin: WorktreeOrigin;
+  ticket: number | null;
+  /** Where the ticket number comes from: the hub's record, or a guess from a name. */
+  ticketSource: "record" | "branch" | "folder" | null;
+  /** The label given when the hub created it. */
+  agent: string | null;
+  /** When the hub created it, in seconds since the Unix epoch. */
+  createdAt: number | null;
+  /** Of the HEAD commit, in seconds since the Unix epoch. */
+  lastCommitAt: number | null;
+  services: WorktreeService[];
+  /** Why removing it would be refused. */
+  removeBlocked: string | null;
+}
+
+export interface WorktreeRepo {
+  /** The main worktree. */
+  root: string;
+  /** It is the repository of a source or of a service. */
+  fromSource: boolean;
+  /** It is on the watch list. */
+  watched: boolean;
+  /** Why its worktrees could not be listed. */
+  error: string | null;
+  worktrees: Worktree[];
+}
+
+/** The record of a worktree the hub created that is no longer there. */
+export interface GoneWorktree {
+  path: string;
+  /** The main worktree of its repository. */
+  repo: string;
+  ticket: number;
+  agent: string | null;
+  base: string;
+  /** In seconds since the Unix epoch. */
+  createdAt: number;
+}
+
+export interface WorktreeListing {
+  repos: WorktreeRepo[];
+  gone: GoneWorktree[];
+}
+
 export type TaskSourceName = "gitlab" | "redmine";
 
 /** A source of the Tasks menu: its settings and the state of its news. */

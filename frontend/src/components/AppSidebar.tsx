@@ -2,6 +2,7 @@ import {
   Activity,
   Bot,
   Container,
+  FolderGit2,
   FolderKanban,
   LayoutDashboard,
   ListTodo,
@@ -116,6 +117,12 @@ export function AppSidebar({
                 icon={ScrollText}
                 active={page.kind === "logs"}
                 onClick={() => onNavigate({ kind: "logs" })}
+              />
+              <NavItem
+                label="Worktrees"
+                icon={FolderGit2}
+                active={page.kind === "worktrees"}
+                onClick={() => onNavigate({ kind: "worktrees" })}
               />
               <NavItem
                 label="Settings"

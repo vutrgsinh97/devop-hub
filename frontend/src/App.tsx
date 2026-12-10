@@ -20,6 +20,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { TasksPage } from "@/pages/TasksPage";
 import { WorkspacePage } from "@/pages/WorkspacePage";
 import { WorkspacesPage } from "@/pages/WorkspacesPage";
+import { WorktreesPage } from "@/pages/WorktreesPage";
 import type { ProcessNotification, Source, TaskSourceName } from "@/types";
 
 export default function App() {
@@ -48,8 +49,21 @@ export default function App() {
     setLocation((current) => ({ page: next, visit: current.visit + 1 }));
   }
 
+  /** The drawer took the requested issue; drop it, so that a remount cannot open it again. */
+  function consumeIssue() {
+    setLocation((current) =>
+      current.page.kind === "tasks" && current.page.issue
+        ? { page: { ...current.page, issue: undefined }, visit: current.visit }
+        : current,
+    );
+  }
+
   function openTasks(tab: TaskSourceName) {
     navigate({ kind: "tasks", tab });
+  }
+
+  function openIssue(issue: string) {
+    navigate({ kind: "tasks", tab: "redmine", issue });
   }
 
   /** Opens the details drawer of the service, unless it was removed since. */
@@ -73,9 +87,18 @@ export default function App() {
 
   function renderPage() {
     if (page.kind === "settings") return <SettingsPage info={hub.info} />;
+    if (page.kind === "worktrees") return <WorktreesPage onChanged={() => void hub.refresh()} />;
     if (page.kind === "tasks") {
       return (
-        <TasksPage tasks={tasks} tab={page.tab} onTabChange={(tab) => navigate({ ...page, tab })} />
+        <TasksPage
+          tasks={tasks}
+          tab={page.tab}
+          issue={page.issue}
+          visit={visit}
+          onIssueConsumed={consumeIssue}
+          // A tab change drops the issue, so that it does not open again.
+          onTabChange={(tab) => navigate({ kind: "tasks", tab })}
+        />
       );
     }
     if (!loaded) {
@@ -168,6 +191,7 @@ export default function App() {
               tasks={tasks}
               notifications={notifications}
               onOpenTasks={openTasks}
+              onOpenIssue={openIssue}
               onOpenService={openService}
             />
           }

@@ -1,8 +1,9 @@
 //! Reads the output of the git commands in `lib.rs`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use crate::{Branch, GitStatus};
+use crate::{Branch, GitStatus, Worktree};
 
 const SHORT_SHA: usize = 7;
 
@@ -49,6 +50,43 @@ fn ahead_behind(value: &str) -> (u32, u32) {
     };
     let mut parts = value.split(' ');
     (number(parts.next()), number(parts.next()))
+}
+
+/// `git worktree list --porcelain`: one block of `key value` lines per worktree, the main
+/// one first.
+pub(crate) fn worktrees(output: &str) -> Vec<Worktree> {
+    let mut found: Vec<Worktree> = Vec::new();
+    for line in output.lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            found.push(Worktree {
+                path: PathBuf::from(value),
+                head: String::new(),
+                branch: None,
+                detached: false,
+                locked: false,
+                prunable: false,
+                is_main: found.is_empty(),
+            });
+            continue;
+        }
+        let Some(worktree) = found.last_mut() else {
+            continue;
+        };
+        match key {
+            "HEAD" => worktree.head = value.chars().take(SHORT_SHA).collect(),
+            "branch" => {
+                let name = value.strip_prefix("refs/heads/").unwrap_or(value);
+                worktree.branch = Some(name.to_owned());
+            }
+            "detached" => worktree.detached = true,
+            // Both may be followed by a reason.
+            "locked" => worktree.locked = true,
+            "prunable" => worktree.prunable = true,
+            _ => {}
+        }
+    }
+    found
 }
 
 /// `git for-each-ref --format=%(HEAD)%(refname)` over `refs/heads` and the remote's refs.
@@ -118,6 +156,43 @@ u UU N... 1 2 3 4 a b c conflict.txt
         assert!(status.detached);
         assert_eq!(status.branch, "0123456");
         assert_eq!(status.upstream, None);
+    }
+
+    #[test]
+    fn worktrees_are_read_block_by_block() {
+        let output = "\
+worktree /repo
+HEAD 0123456789abcdef
+branch refs/heads/feature/x
+
+worktree /repo/with space
+HEAD fedcba9876543210
+detached
+locked kept for later
+
+worktree /gone
+HEAD fedcba9876543210
+detached
+prunable gitdir file points to non-existent location
+";
+        let found = worktrees(output);
+        assert_eq!(
+            found[0],
+            Worktree {
+                path: "/repo".into(),
+                head: "0123456".into(),
+                branch: Some("feature/x".into()),
+                detached: false,
+                locked: false,
+                prunable: false,
+                is_main: true,
+            }
+        );
+        assert_eq!(found[1].path, PathBuf::from("/repo/with space"));
+        assert!(found[1].detached && found[1].locked && !found[1].is_main);
+        assert_eq!(found[1].branch, None);
+        assert!(found[2].prunable && !found[2].locked);
+        assert_eq!(found.len(), 3);
     }
 
     #[test]

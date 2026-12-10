@@ -105,9 +105,65 @@
 - Stale Maven jars are handled by changing the run strings by config only, no code (user, 2026-12-08, accepted with the plan).
 - A worktree is added as its own source; no per-run cwd override (user, 2026-12-08, accepted with the plan).
 
+### Worktrees (stage 1)
+- The source's Git menu lists the worktrees of its repositories, with status, a ticket number guessed from a
+  `_wt-<digits>[-suffix]` folder name and the hub services inside; the user can remove one by a click. Agents get no
+  new access (user, 2026-12-08, accepted with the plan). Changed by stage 2 below: agents may now create and remove
+  worktrees through the API (user, 2026-12-08).
+- Removal is `git worktree remove` without `--force`; refused for the main or a locked worktree, with changes, with a
+  detached HEAD that no ref contains, or while a hub service inside runs or builds. Ignored files such as a copied
+  `.env` are deleted for good (user, 2026-12-08, accepted with the plan).
+- Removal is also refused when another worktree of the same repository lies inside its folder (review fix, user
+  "F1 F2 F3 F5", 2026-12-08).
+- The ticket number links to the issue page when a Redmine server is connected in Tasks, else it is plain text
+  (user, 2026-12-08, accepted with the plan).
+- Hub service entries inside a removed worktree stay as they are (user, 2026-12-08, accepted with the plan).
+
+### Worktrees menu (replaces the entry in the source's Git menu)
+- A Worktrees menu with its own page shows the worktrees agents made, to watch them and remove forgotten ones
+  (user, 2026-12-08, accepted with the plan). "The hub never creates worktrees" no longer holds: stage 2 below changed
+  it, agents now ask the hub to create one (user, 2026-12-08).
+- It covers the repositories of all sources plus a watch list the user fills on the page, saved in
+  worktree-repos.json; no folder is scanned for repositories (user, 2026-12-08, accepted with the plan).
+- Origin tag from the path only: `.claude/worktrees/` = Claude app, `_wt-<digits>[-suffix]` = Agent with its ticket,
+  else Other (user, 2026-12-08, accepted with the plan). Changed by stage 2 below: not from the path only, a worktree
+  the hub created is tagged Hub from its record (user, 2026-12-08).
+- No link to Claude sessions: nothing under ~/.claude or ~/.codex is read for it (user, 2026-12-08, accepted with the
+  plan).
+- No "ticket closed" hint from Redmine (user, 2026-12-08, accepted with the plan).
+
+### Worktrees (stage 2)
+Agents ask the hub for a worktree per ticket (user, 2026-12-08, locked with defaults 1a-4a). This gives agents the
+create and remove calls below; the rest of agent access stays in the backlog.
+- `POST /api/worktrees` with `{repo, ticket, base, branch?, agent?}`. `repo` is the main worktree of a source's or a
+  watched repository; `ticket` is digits; `base` must resolve to a commit; without `branch` the worktree is detached,
+  with it a new branch is made (refused if it exists locally or on origin); `agent` is a label of at most 100
+  characters. Answers 201 with the worktree as listed, including its `path`.
+- Folder (1a): `<parent of the main worktree>/_wt-<ticket>/<main worktree folder name>`. It must not exist, and
+  `_wt-<ticket>` must not itself be a checkout. No `--force`.
+- Refusals added in the code beyond the plan (user, 2026-12-08): the folder would be inside a checkout (409); the new
+  branch exists only on origin (409); the new branch name already resolves to something, such as `origin/uat` or `@`
+  (400); git already has a worktree registered at the folder, also a prunable one (409).
+- The hub runs `git fetch` first; if that fails nothing is created (2a).
+- No token, like the rest of the API: any local process can create and remove (3a).
+- Nothing is done for node_modules (4a).
+- Record: `worktree-records.json` in the data folder (path, repo, ticket, agent, base, createdAt). Dropped when the
+  worktree is removed through the hub; if it vanished another way it is listed in `gone` of `GET /api/worktrees`.
+- Removal is `POST /api/worktrees/remove {path}` with every stage-1 guard; agents use it when the ticket is done.
+- The page groups by ticket (default) or repo. Ticket = the record, else `#<n>` in the branch name, else `_wt-<n>` in
+  the folder name or the one around it, else "No ticket".
+- Example for agents (the daemon's address is in README.md):
+
+```bash
+curl -sS -X POST http://127.0.0.1:7788/api/worktrees \
+  -H 'Content-Type: application/json' \
+  -d '{"repo":"/path/to/repo","ticket":"1234","base":"origin/uat","agent":"coder-1234"}'
+```
+
 ### Agent access (backlog, no version set)
 - TS SDK + code-mode MCP. Agents: read status, run/stop/restart/build, read logs, read Git info.
-  No Git writes by agents.
+  No Git writes by agents. Changed by Worktrees (stage 2) above: agents may create and remove worktrees through the
+  API, which runs `git fetch`, `git worktree add` and `git worktree remove` (user, 2026-12-08).
 - BACKLOG (user, 2026-12-07). Research on a chat box using the local Claude login: reports/devops-hub/active/2026-12-07-v003-agent-chat/.
 
 ### Later (user picks the order)

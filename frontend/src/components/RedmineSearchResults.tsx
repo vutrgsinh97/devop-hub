@@ -86,7 +86,7 @@ function ResultRow({ issue, foundChildren, ...actions }: ResultRowProps) {
         >
           {unreadNotes && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
           <span>
-            {unreadNotes && <span className="sr-only">Chưa đọc: </span>}
+            {unreadNotes && <span className="sr-only">Unread:</span>}
             {issue.tracker && `${issue.tracker} `}#{issue.id} {issue.subject}
           </span>
           {issue.status && <Badge variant="secondary">{issue.status}</Badge>}

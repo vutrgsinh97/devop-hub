@@ -118,7 +118,7 @@ export function useTasks(online: boolean, onOpenSource: (source: TaskSourceName)
       // A new Redmine note is not an item: only the unseen count shows it.
       const risen = source === "redmine" && unseen !== undefined ? unseen - before.unseen : 0;
       const count = Math.max(newItems, risen);
-      if (count > 0) showNotification(`${taskSourceLabels[source]}: ${count} tin mới`, open);
+      if (count > 0) showNotification(`${taskSourceLabels[source]}: ${count} new`, open);
     },
     [refetch],
   );
@@ -238,12 +238,16 @@ function useLoaded<T>(key: string, load: () => Promise<T>, revision: number | st
 }
 
 /** The items of one source, newest first. */
-export function useTaskItems(source: TaskSourceName, revision: number) {
-  const load = useCallback(() => api.listTaskItems(source), [source]);
-  return useLoaded(source, load, revision);
+export function useTaskItems(
+  source: TaskSourceName,
+  revision: number | string,
+  unseenOnly = false,
+) {
+  const load = useCallback(() => api.listTaskItems(source, unseenOnly), [source, unseenOnly]);
+  return useLoaded(`${source}:${unseenOnly}`, load, revision);
 }
 
-export function useRedmineIssues(includeHidden: boolean, revision: number) {
+export function useRedmineIssues(includeHidden: boolean, revision: number | string) {
   const load = useCallback(() => api.listRedmineIssues(includeHidden), [includeHidden]);
   return useLoaded(`${includeHidden}`, load, revision);
 }

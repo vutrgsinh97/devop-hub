@@ -21,7 +21,7 @@ export function EnableNotifications({ onClick, ...props }: ComponentProps<typeof
       }}
     >
       <Bell />
-      Bật thông báo
+      Enable notifications
     </Button>
   );
 }

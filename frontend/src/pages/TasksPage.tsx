@@ -78,10 +78,16 @@ function isConfigured(source: TaskSource): boolean {
 interface TasksPageProps {
   tasks: Tasks;
   tab: TaskSourceName | undefined;
+  /** Address of a Redmine issue whose drawer opens when the page is navigated to. */
+  issue?: string;
+  /** Counts up with every navigation, so the same issue can be asked for again. */
+  visit?: number;
+  /** The drawer took the requested issue, so the page state can drop it. */
+  onIssueConsumed?: () => void;
   onTabChange: (tab: TaskSourceName) => void;
 }
 
-export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
+export function TasksPage({ tasks, tab, issue, visit, onIssueConsumed, onTabChange }: TasksPageProps) {
   const { sources, loadError, reload } = tasks;
   useEffect(() => {
     void reload();
@@ -117,7 +123,13 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
           </TabsList>
           {sources.map((source) => (
             <TabsContent key={source.source} value={source.source}>
-              <SourceTab source={source} tasks={tasks} />
+              <SourceTab
+                source={source}
+                tasks={tasks}
+                issue={issue}
+                visit={visit}
+                onIssueConsumed={onIssueConsumed}
+              />
             </TabsContent>
           ))}
         </Tabs>
@@ -126,7 +138,19 @@ export function TasksPage({ tasks, tab, onTabChange }: TasksPageProps) {
   );
 }
 
-function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
+function SourceTab({
+  source,
+  tasks,
+  issue,
+  visit,
+  onIssueConsumed,
+}: {
+  source: TaskSource;
+  tasks: Tasks;
+  issue?: string;
+  visit?: number;
+  onIssueConsumed?: () => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   /** Redmine only: filters the saved cards while typed. */
@@ -226,6 +250,9 @@ function SourceTab({ source, tasks }: { source: TaskSource; tasks: Tasks }) {
               statuses={statuses}
               asked={asked}
               tasks={tasks}
+              issue={issue}
+              visit={visit}
+              onIssueConsumed={onIssueConsumed}
             />
           ) : (
             <ItemList source={name} includeHidden={showHidden} tasks={tasks} />
@@ -356,6 +383,11 @@ interface IssueListProps {
   statuses: string[];
   asked: { query: string; run: number } | undefined;
   tasks: Tasks;
+  /** Opens the drawer of this issue once per navigation. */
+  issue?: string;
+  visit?: number;
+  /** Called once the requested issue is taken, so it cannot open again after a remount. */
+  onIssueConsumed?: () => void;
 }
 
 /** The issue in the drawer; `found` is set when it was opened from a search result or subtask row. */
@@ -364,12 +396,35 @@ interface OpenIssue {
   found?: RedmineIssueInfo;
 }
 
-function IssueList({ server, includeHidden, search, statuses, asked, tasks }: IssueListProps) {
+function IssueList({
+  server,
+  includeHidden,
+  search,
+  statuses,
+  asked,
+  tasks,
+  issue: requested,
+  visit,
+  onIssueConsumed,
+}: IssueListProps) {
   const { data: issues, error } = useRedmineIssues(includeHidden, tasks.revision);
   // A search result may be a hidden card, which is saved too.
   const { data: allIssues } = useRedmineIssues(true, tasks.revision);
   const saved = new Map(allIssues?.map((issue) => [issue.url, issue]));
-  const [open, setOpen] = useState<OpenIssue>();
+  const [open, setOpen] = useState<OpenIssue | undefined>(
+    requested ? { url: requested } : undefined,
+  );
+  // Opened from outside (the bell) while this list is already shown: once per navigation.
+  const lastVisit = useRef(visit);
+  useEffect(() => {
+    if (visit === lastVisit.current) return;
+    lastVisit.current = visit;
+    if (requested) setOpen({ url: requested });
+  }, [visit, requested]);
+  // The request is used (initial state or the effect above): drop it from the page state.
+  useEffect(() => {
+    if (requested) onIssueConsumed?.();
+  }, [requested, onIssueConsumed]);
   // Gets the focus back when the drawer closes.
   const opener = useRef<HTMLElement>(null);
   // Cards with open subtasks, kept here because a card unmounts while the list loads or is filtered.
@@ -531,7 +586,7 @@ function IssueCard({
                   className="text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
                   onClick={(event) => onOpen(event.currentTarget)}
                 >
-                  {unread && <span className="sr-only">Chưa đọc: </span>}
+                  {unread && <span className="sr-only">Unread:</span>}
                   #{issue.id} {issue.subject}
                 </button>
               </CardTitle>
@@ -550,7 +605,7 @@ function IssueCard({
                 <div className="flex items-center gap-1.5">
                   <MessageSquare aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                   <span>
-                    {newNotes} note mới
+                    {newNotes} new {newNotes === 1 ? "note" : "notes"}
                     {newNoteAuthors.length > 0 && ` · ${authorNames(newNoteAuthors)}`}
                   </span>
                 </div>
@@ -669,7 +724,7 @@ function SetupCard({ source, tasks, onSaved, onCancel }: SetupCardProps) {
           <FormError message={error} />
           {refetching && (
             <p className="text-xs text-muted-foreground">
-              Đang refetch, chờ xong mới lưu hoặc xoá được.
+              Refetching. You can save or delete when it finishes.
             </p>
           )}
           <div className="flex gap-2">

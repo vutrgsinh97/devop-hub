@@ -48,15 +48,18 @@ async fn act(app: &App, id: &str, action: Action) -> Accepted {
         Action::Stop => BTreeSet::new(),
         _ => workspace.secret_env_keys.clone(),
     };
-    let require_startable = |workspace: &Workspace| match action {
+    let require_startable = |workspace: &Workspace, service: &Service| match action {
         Action::Stop => Ok(()),
-        _ => app.require_not_removing(&workspace.id),
+        _ => {
+            app.require_not_removing(&workspace.id)?;
+            app.require_worktree_kept(&service.cwd)
+        }
     };
     loop {
         let (workspace_id, keys) = {
             let registry = app.registry();
-            let (workspace, _) = find_in_workspace(&registry, id)?;
-            require_startable(workspace)?;
+            let (workspace, service) = find_in_workspace(&registry, id)?;
+            require_startable(workspace, service)?;
             (workspace.id.clone(), needed(workspace))
         };
         // Read without the registry held: the Keychain may wait for the user.
@@ -70,7 +73,7 @@ async fn act(app: &App, id: &str, action: Action) -> Accepted {
         let registry = app.registry();
         let (workspace, service) = find_in_workspace(&registry, id)?;
         // A removal may have begun while the secrets were read.
-        require_startable(workspace)?;
+        require_startable(workspace, service)?;
         // A secret was added or removed while the others were read.
         if needed(workspace) != keys {
             continue;

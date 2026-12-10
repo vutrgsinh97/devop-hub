@@ -1777,3 +1777,641 @@ async fn the_runtime_has_the_time_of_the_last_run_once_it_ran() {
     daemon.wait_for_status(id, "stopped").await;
     daemon.shut_down().await;
 }
+
+const WORKTREES: &str = "/api/worktrees";
+const REMOVE_WORKTREE: &str = "/api/worktrees/remove";
+const WATCHED_REPOS: &str = "/api/worktrees/repos";
+
+#[tokio::test]
+async fn watched_repos_are_checked_saved_and_kept() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    let inside = sandbox.folder("web/src");
+    let plain = sandbox.folder("plain");
+    fs::write(plain.join("file"), "").unwrap();
+
+    let (status, saved) = daemon.get(WATCHED_REPOS).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved, json!({"repos": []}));
+
+    for folder in [
+        plain.clone(),
+        plain.join("file"),
+        sandbox.home().join("missing"),
+        PathBuf::from("web"),
+    ] {
+        let body = json!({"repos": [main, folder]});
+        let (status, error) = put(&daemon, WATCHED_REPOS, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert!(
+            text(&error["message"]).contains("Git repository"),
+            "{error}"
+        );
+    }
+    // A refused list saves nothing.
+    assert_eq!(daemon.get(WATCHED_REPOS).await.1, json!({"repos": []}));
+
+    let body = json!({"repos": [inside, main, inside]});
+    let (status, saved) = put(&daemon, WATCHED_REPOS, body).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved, json!({"repos": [inside, main]}));
+    daemon.shut_down().await;
+
+    let daemon = sandbox.start().await;
+    assert_eq!(
+        daemon.get(WATCHED_REPOS).await.1,
+        json!({"repos": [inside, main]})
+    );
+    // Both are in one repository.
+    let (_, listed) = daemon.get(WORKTREES).await;
+    assert_eq!(listed["repos"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["repos"][0]["root"], json!(main));
+    assert_eq!(listed["repos"][0]["watched"], true);
+    assert_eq!(listed["repos"][0]["fromSource"], false);
+
+    // A saved folder that is gone is listed with the reason and does not block a change.
+    fs::remove_dir(&inside).unwrap();
+    let gone = sandbox.home().join("web/src");
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let failed = listed["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|repo| repo["root"] == json!(gone))
+        .unwrap();
+    assert!(failed["error"].is_string(), "{listed}");
+    let (status, saved) = put(&daemon, WATCHED_REPOS, json!({"repos": [inside]})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, saved) = put(&daemon, WATCHED_REPOS, json!({"repos": []})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        daemon.get(WORKTREES).await.1,
+        json!({"repos": [], "gone": []})
+    );
+    daemon.shut_down().await;
+}
+
+/// The row of the worktree at `path`, whichever repository it is of.
+fn row_at<'a>(listed: &'a Value, path: &Path) -> &'a Value {
+    listed["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|repo| repo["worktrees"].as_array().unwrap())
+        .find(|row| row["path"] == json!(path))
+        .unwrap_or_else(|| panic!("{} is not listed: {listed}", path.display()))
+}
+
+#[tokio::test]
+async fn one_ticket_gets_a_worktree_per_repository_and_keeps_its_records() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let web = clone_with_origin(&sandbox, "web");
+    let origin = sandbox.root().join("origin.git");
+    git(&sandbox.home(), &["clone", origin.to_str().unwrap(), "api"]);
+    let api = sandbox.home().join("api");
+    // One repository is a source, the other is watched.
+    let workspace = daemon.workspace().await;
+    daemon.source(&workspace, &web, json!([])).await;
+    put(&daemon, WATCHED_REPOS, json!({"repos": [api]})).await;
+    // A commit that only the fetch before the creation can bring.
+    let seed = sandbox.root().join("seed");
+    fs::write(seed.join("file"), "2").unwrap();
+    git(&seed, &["commit", "-am", "second"]);
+    git(&seed, &["push", origin.to_str().unwrap(), "main:uat"]);
+
+    let first = sandbox.home().join("_wt-4338/web");
+    let (status, created) = daemon
+        .post(
+            WORKTREES,
+            json!({"repo": web, "ticket": "4338", "base": "origin/uat", "agent": "coder-1"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["path"], json!(first));
+    assert_eq!(created["detached"], true);
+    assert_eq!(created["origin"], "hub");
+    assert_eq!(created["ticket"], 4338);
+    assert_eq!(created["ticketSource"], "record");
+    assert_eq!(created["agent"], "coder-1");
+    assert!(created["createdAt"].as_u64().unwrap() > 0, "{created}");
+    assert_eq!(fs::read_to_string(first.join("file")).unwrap(), "2");
+
+    let second = sandbox.home().join("_wt-4338/api");
+    let (status, created) = daemon
+        .post(
+            WORKTREES,
+            json!({"repo": api, "ticket": 4338, "base": "origin/uat", "branch": "fix/#1-form"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["path"], json!(second));
+    assert_eq!(created["branch"], "fix/#1-form");
+    assert_eq!(created["detached"], false);
+    // The record wins over the number in the branch name.
+    assert_eq!(created["ticket"], 4338);
+    assert_eq!(created["agent"], Value::Null);
+
+    // Made outside the hub: grouped by what the names tell.
+    let by_branch = sandbox.home().join("_wt-7");
+    git(
+        &web,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "topic/#12",
+            by_branch.to_str().unwrap(),
+        ],
+    );
+    let by_folder = sandbox.home().join("_wt-9/web");
+    add_detached_worktree(&web, &by_folder);
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let row = row_at(&listed, &by_branch);
+    assert_eq!(
+        (&row["ticket"], &row["ticketSource"]),
+        (&json!(12), &json!("branch"))
+    );
+    assert_eq!(row["origin"], "agent");
+    assert_eq!(row["agent"], Value::Null);
+    assert_eq!(row["createdAt"], Value::Null);
+    let row = row_at(&listed, &by_folder);
+    assert_eq!(
+        (&row["ticket"], &row["ticketSource"]),
+        (&json!(9), &json!("folder"))
+    );
+    daemon.shut_down().await;
+
+    let daemon = sandbox.start().await;
+    let (_, listed) = daemon.get(WORKTREES).await;
+    assert_eq!(row_at(&listed, &first)["agent"], "coder-1");
+    assert_eq!(row_at(&listed, &second)["origin"], "hub");
+    assert_eq!(listed["gone"], json!([]));
+
+    // Removed through the hub: no trace. Removed behind its back: gone.
+    let (status, body) = daemon.post(REMOVE_WORKTREE, json!({"path": first})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    git(&api, &["worktree", "remove", second.to_str().unwrap()]);
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let gone = listed["gone"].as_array().unwrap();
+    assert_eq!(gone.len(), 1, "{listed}");
+    assert_eq!(gone[0]["path"], json!(second));
+    assert_eq!(gone[0]["repo"], json!(api));
+    assert_eq!(gone[0]["ticket"], 4338);
+    assert_eq!(gone[0]["base"], "origin/uat");
+    let saved = fs::read(sandbox.root().join("data/worktree-records.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 1, "{saved}");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_is_not_created_for_a_bad_request() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    let linked = sandbox.home().join("linked");
+    add_detached_worktree(&main, &linked);
+
+    let body = |repo: &Path| json!({"repo": repo, "ticket": "1", "base": "origin/main"});
+    // Neither a source nor watched yet.
+    let (status, error) = daemon.post(WORKTREES, body(&main)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    for repo in [&linked, &sandbox.home(), &PathBuf::from("web")] {
+        let (status, error) = daemon.post(WORKTREES, body(repo)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    }
+
+    let with = |field: &str, value: Value| {
+        let mut body = body(&main);
+        body[field] = value;
+        body
+    };
+    let bad = StatusCode::BAD_REQUEST;
+    let refused = StatusCode::CONFLICT;
+    for (request, expected) in [
+        (with("ticket", json!("12a")), bad),
+        (with("ticket", json!("+1")), bad),
+        (with("ticket", json!("")), bad),
+        (with("ticket", json!("../1")), bad),
+        (with("ticket", json!(-1)), bad),
+        (with("base", json!("origin/nothing")), bad),
+        (with("base", json!("-")), bad),
+        (with("base", json!("HEAD:file")), bad),
+        (with("branch", json!("a b")), bad),
+        (with("branch", json!("-x")), bad),
+        (with("branch", json!("@{-1}")), bad),
+        (with("branch", json!("")), bad),
+        (with("branch", json!("main")), refused),
+        // Only on the remote.
+        (with("branch", json!("uat")), refused),
+        // Already means something to git.
+        (with("branch", json!("origin/uat")), bad),
+        (with("branch", json!("@")), bad),
+        (with("agent", json!("é".repeat(101))), bad),
+    ] {
+        let (status, error) = daemon.post(WORKTREES, request.clone()).await;
+        assert_eq!(status, expected, "{request}: {error}");
+    }
+    assert!(!sandbox.home().join("_wt-1").exists());
+
+    let folder = sandbox.folder("_wt-1/web");
+    let (status, error) = daemon.post(WORKTREES, body(&main)).await;
+    assert_eq!(status, refused, "{error}");
+    assert!(text(&error["message"]).contains("exists"), "{error}");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+    // As agents name theirs today: the ticket's folder is a worktree itself.
+    add_detached_worktree(&main, &sandbox.home().join("_wt-2"));
+    let (status, error) = daemon.post(WORKTREES, with("ticket", json!("2"))).await;
+    assert_eq!(status, refused, "{error}");
+    assert!(!sandbox.home().join("_wt-2/web").exists());
+
+    // The longest label that is taken.
+    let mut request = with("ticket", json!("3"));
+    request["agent"] = json!("é".repeat(100));
+    let (status, created) = daemon.post(WORKTREES, request).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    git(
+        &main,
+        &["remote", "set-url", "origin", "/nonexistent/origin.git"],
+    );
+    let (status, error) = daemon.post(WORKTREES, with("ticket", json!("4"))).await;
+    assert_eq!(status, refused, "{error}");
+    assert!(text(&error["message"]).contains("fetch"), "{error}");
+    assert!(!sandbox.home().join("_wt-4").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_left_by_a_failing_hook_is_recorded() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    let hooks = main.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho hook says no >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // The user's own `core.hooksPath` must not hide it.
+    git(
+        &main,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+
+    let body = json!({"repo": main, "ticket": "1", "base": "origin/main", "agent": "coder-1"});
+    let (status, error) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let folder = sandbox.home().join("_wt-1/web");
+    let message = text(&error["message"]);
+    for part in [
+        folder.to_str().unwrap(),
+        "exists",
+        "recorded",
+        "hook says no",
+    ] {
+        assert!(message.contains(part), "{part}: {error}");
+    }
+
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let row = row_at(&listed, &folder);
+    assert_eq!(row["origin"], "hub");
+    assert_eq!(row["ticket"], 1);
+    assert_eq!(row["agent"], "coder-1");
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn creating_while_the_repository_is_busy_is_a_conflict() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    put(&daemon, WATCHED_REPOS, json!({"repos": [main]})).await;
+    let (started, gate) = gated_ssh(&sandbox, &main, "create");
+    let request = daemon
+        .client
+        .post(format!("{}{WORKTREES}", daemon.base))
+        .json(&json!({"repo": main, "ticket": "1", "base": "origin/main"}));
+    let first = tokio::spawn(request.send());
+    wait_for_file(&started).await;
+
+    let body = json!({"repo": main, "ticket": "2", "base": "origin/main"});
+    let (status, error) = daemon.post(WORKTREES, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"], "conflict");
+
+    // The gated fetch then fails, which stops the first one too.
+    fs::write(gate, "").unwrap();
+    let response = timeout(PATIENCE, first).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(!sandbox.home().join("_wt-1").exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_of_a_watched_repo_is_removed_only_while_it_is_known() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let main = clone_with_origin(&sandbox, "web");
+    let wt = main.join(".claude/worktrees/kind-1a");
+    add_detached_worktree(&main, &wt);
+
+    // Neither a source nor watched yet.
+    let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": wt})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert!(wt.exists());
+
+    // Watched and a source at once: listed once.
+    let (status, saved) = put(&daemon, WATCHED_REPOS, json!({"repos": [wt]})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let workspace = daemon.workspace().await;
+    daemon.source(&workspace, &main, json!([])).await;
+    let (_, listed) = daemon.get(WORKTREES).await;
+    assert_eq!(listed["repos"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["repos"][0]["fromSource"], true);
+    assert_eq!(listed["repos"][0]["watched"], true);
+    assert_eq!(listed["repos"][0]["worktrees"][1]["origin"], "claude");
+
+    let (status, body) = daemon.post(REMOVE_WORKTREE, json!({"path": wt})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!wt.exists());
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn worktrees_are_listed_with_their_services_and_removed_once_those_are_idle() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    // A source that is no repository itself, holding a repository and a worktree of it.
+    let source = sandbox.folder("apps");
+    let main = clone_with_origin(&sandbox, "apps/web");
+    let wt = source.join("_wt-4377-reopen");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            wt.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let workspace = daemon.workspace().await;
+    let (_, services) = daemon
+        .source(
+            &workspace,
+            &source,
+            json!([
+                {"name": "web", "cwd": main, "run": "true"},
+                {"name": "ticket", "cwd": wt,
+                 "run": sandbox.fixture("ticket", "hubfx-plain.sh")},
+            ]),
+        )
+        .await;
+    let ticket = &services[1];
+
+    let (status, listed) = daemon.get(WORKTREES).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["repos"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["repos"][0]["root"], json!(main));
+    assert_eq!(listed["repos"][0]["fromSource"], true);
+    assert_eq!(listed["repos"][0]["watched"], false);
+    let rows = &listed["repos"][0]["worktrees"];
+    assert_eq!(rows[0]["isMain"], true);
+    assert_eq!(rows[0]["origin"], "main");
+    assert_eq!(rows[0]["ticket"], Value::Null);
+    assert_eq!(rows[1]["origin"], "agent");
+    assert!(rows[1]["lastCommitAt"].as_u64().unwrap() > 0, "{listed}");
+    assert_eq!(
+        rows[0]["removeBlocked"],
+        "The main worktree cannot be removed"
+    );
+    assert_eq!(rows[1]["path"], json!(wt));
+    assert_eq!(rows[1]["ticket"], 4377);
+    assert_eq!(rows[1]["detached"], true);
+    assert_eq!(rows[1]["status"]["changes"], 0);
+    assert_eq!(rows[1]["removeBlocked"], Value::Null);
+    assert_eq!(
+        rows[1]["services"],
+        json!([{"id": ticket, "name": "ticket", "status": {"state": "stopped"}, "ports": []}])
+    );
+
+    daemon.action(ticket, "run").await;
+    let pid = sandbox.pid("ticket", "main").await;
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let row = &listed["repos"][0]["worktrees"][1];
+    assert_eq!(row["services"][0]["status"]["state"], "running");
+    assert!(text(&row["removeBlocked"]).contains("\"ticket\""), "{row}");
+    let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": wt})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"], "refused");
+    assert!(wt.exists());
+    daemon.action(ticket, "stop").await;
+    daemon.wait_for_status(ticket, "stopped").await;
+    wait_until(|| !alive(pid)).await;
+
+    for path in [sandbox.home(), source.clone(), wt.join(".."), main.clone()] {
+        let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": path})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    }
+    assert!(main.exists());
+    let (status, _) = daemon.post(REMOVE_WORKTREE, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The fixture's pid files are elsewhere, so the worktree is still clean.
+    let (status, body) = daemon.post(REMOVE_WORKTREE, json!({"path": wt})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!wt.exists());
+    let (_, listed) = daemon.get(WORKTREES).await;
+    assert_eq!(
+        listed["repos"][0]["worktrees"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+    // The entry of the service stays.
+    let (_, saved) = daemon.get("/api/workspaces").await;
+    assert_eq!(saved[0]["sources"][0]["services"][1]["id"], ticket.as_str());
+    daemon.shut_down().await;
+}
+
+fn add_detached_worktree(repo: &Path, path: &Path) {
+    let path = path.to_str().unwrap();
+    git(repo, &["worktree", "add", "--detach", path, "origin/main"]);
+}
+
+/// A source `apps` with the repository `apps/web` and one service in `cwd`; returns the
+/// id of the service.
+async fn service_in_worktree(daemon: &Daemon, source: &Path, service: Value) -> String {
+    let workspace = daemon.workspace().await;
+    // The source is no repository: its own is found through the service.
+    let (_, services) = daemon.source(&workspace, source, json!([service])).await;
+    services[0].clone()
+}
+
+/// Git lists `listed_path`, which is another spelling of the folder the service is in.
+async fn assert_running_service_keeps(
+    sandbox: &Sandbox,
+    daemon: &Daemon,
+    service: &str,
+    listed_path: &Path,
+) {
+    daemon.action(service, "run").await;
+    let pid = sandbox.pid("ticket", "main").await;
+
+    let (_, listed) = daemon.get(WORKTREES).await;
+    let row = &listed["repos"][0]["worktrees"][1];
+    assert_eq!(row["path"], json!(listed_path), "{listed}");
+    assert_eq!(row["services"][0]["id"], service, "{listed}");
+    assert!(text(&row["removeBlocked"]).contains("\"ticket\""), "{row}");
+    let (status, error) = daemon
+        .post(REMOVE_WORKTREE, json!({"path": listed_path}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(text(&error["message"]).contains("\"ticket\""), "{error}");
+    assert!(listed_path.exists());
+
+    daemon.action(service, "stop").await;
+    daemon.wait_for_status(service, "stopped").await;
+    wait_until(|| !alive(pid)).await;
+}
+
+#[tokio::test]
+async fn a_worktree_git_knows_by_a_link_keeps_its_running_services() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("apps");
+    let main = clone_with_origin(&sandbox, "apps/web");
+    let listed_path = source.join("real/_wt-1");
+    add_detached_worktree(&main, &listed_path);
+    fs::rename(source.join("real"), source.join("moved")).unwrap();
+    symlink(source.join("moved"), source.join("real")).unwrap();
+    let service = service_in_worktree(
+        &daemon,
+        &source,
+        json!({"name": "ticket", "cwd": source.join("moved/_wt-1"),
+               "run": sandbox.fixture("ticket", "hubfx-plain.sh")}),
+    )
+    .await;
+
+    assert_running_service_keeps(&sandbox, &daemon, &service, &listed_path).await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_git_knows_in_another_letter_case_keeps_its_running_services() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("apps");
+    let main = clone_with_origin(&sandbox, "apps/web");
+    sandbox.folder("apps/Parent");
+    if !source.join("PARENT").exists() {
+        eprintln!("skipped: the file system tells letter cases apart");
+        return;
+    }
+    let listed_path = source.join("PARENT/_wt-1");
+    add_detached_worktree(&main, &listed_path);
+    let service = service_in_worktree(
+        &daemon,
+        &source,
+        json!({"name": "ticket", "cwd": source.join("Parent/_wt-1"),
+               "run": sandbox.fixture("ticket", "hubfx-plain.sh")}),
+    )
+    .await;
+
+    assert_running_service_keeps(&sandbox, &daemon, &service, &listed_path).await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_worktree_is_not_removed_while_a_service_in_it_is_building() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("apps");
+    let main = clone_with_origin(&sandbox, "apps/web");
+    let wt = source.join("_wt-1");
+    add_detached_worktree(&main, &wt);
+    let flag = sandbox.root().join("finish-build");
+    let build = format!(
+        "echo $$ > '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+        sandbox.pid_dir("build").join("build.pid").display(),
+        flag.display()
+    );
+    let service = service_in_worktree(
+        &daemon,
+        &source,
+        json!({"name": "ticket", "cwd": wt, "run": "true", "build": build}),
+    )
+    .await;
+
+    let (status, building) = daemon.action(&service, "build").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{building}");
+    assert_eq!(building["status"]["state"], "building");
+    let (status, error) = daemon.post(REMOVE_WORKTREE, json!({"path": wt})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(text(&error["message"]).contains("\"ticket\""), "{error}");
+    assert!(wt.exists());
+
+    fs::write(&flag, "").unwrap();
+    daemon.wait_for_status(&service, "stopped").await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn nothing_starts_in_a_worktree_while_it_is_being_removed() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let source = sandbox.folder("apps");
+    let main = clone_with_origin(&sandbox, "apps/web");
+    // Git knows the worktree by a link, as in the test above.
+    let listed_path = source.join("real/_wt-1");
+    add_detached_worktree(&main, &listed_path);
+    fs::rename(source.join("real"), source.join("moved")).unwrap();
+    symlink(source.join("moved"), source.join("real")).unwrap();
+
+    // `git status` asks this hook, so the removal waits in its own check until released.
+    let waiting = sandbox.root().join("waiting");
+    let release = sandbox.root().join("release");
+    let hook = sandbox.root().join("gate.sh");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 1\n",
+            waiting.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&main, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+
+    let service = service_in_worktree(
+        &daemon,
+        &source,
+        json!({"name": "ticket", "cwd": source.join("moved/_wt-1"),
+               "run": "sleep 30", "build": "echo built"}),
+    )
+    .await;
+    let (removal, ()) = tokio::join!(
+        daemon.post(REMOVE_WORKTREE, json!({"path": listed_path})),
+        async {
+            wait_for_file(&waiting).await;
+            for action in ["run", "restart", "build", "build-restart"] {
+                let (status, error) = daemon.action(&service, action).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{action}: {error}");
+                assert_eq!(
+                    error["message"],
+                    "the worktree is being removed; nothing in it can be started or built"
+                );
+            }
+            fs::write(&release, "").unwrap();
+        }
+    );
+    assert_eq!(removal.0, StatusCode::NO_CONTENT, "{removal:?}");
+    assert!(!listed_path.exists());
+    assert_eq!(log_of(&daemon, &service).await, Vec::<String>::new());
+    daemon.shut_down().await;
+}

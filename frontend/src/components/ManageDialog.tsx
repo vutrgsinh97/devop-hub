@@ -223,7 +223,7 @@ interface ConfirmRemoveProps {
   onDone: () => void;
 }
 
-function ConfirmRemove({ label, onCancel, onConfirm, onDone }: ConfirmRemoveProps) {
+export function ConfirmRemove({ label, onCancel, onConfirm, onDone }: ConfirmRemoveProps) {
   const request = useRequest();
   useDialogLock(request.busy);
 

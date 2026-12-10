@@ -18,7 +18,11 @@ function statusText(status: ServiceStatus): string {
 }
 
 /** The process status, with a separate mark while the last build did not succeed. */
-export function StatusBadge({ runtime }: { runtime: ServiceRuntime }) {
+export function StatusBadge({
+  runtime,
+}: {
+  runtime: Pick<ServiceRuntime, "status" | "lastBuild">;
+}) {
   const { status, lastBuild } = runtime;
   return (
     <div className="flex flex-wrap gap-1">

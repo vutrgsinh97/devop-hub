@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +14,10 @@ use tokio::sync::{broadcast, watch};
 
 use crate::error::ApiError;
 use crate::notifications::{self, Notifications};
+use crate::records::Records;
 use crate::tasks::Running;
+use crate::watched::Watched;
+use crate::worktrees::is_inside;
 
 const FAILURE_CAPACITY: usize = 64;
 
@@ -83,6 +86,11 @@ pub struct App {
     secret_changes: Arc<Mutex<()>>,
     /// The workspaces being removed, none of whose services may be started.
     removing: Arc<Mutex<BTreeSet<String>>>,
+    /// The worktrees being removed, in which no service may be started.
+    removing_worktrees: Arc<Mutex<BTreeSet<PathBuf>>>,
+    pub(crate) watched: Watched,
+    /// Of the worktrees the hub created.
+    pub(crate) records: Records,
     pub(crate) data_dir: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) ui_dir: PathBuf,
@@ -99,6 +107,10 @@ impl App {
         let tasks = TaskStore::load(&options.data_dir).context("cannot load the tasks")?;
         let notifications =
             Notifications::load(&options.data_dir).context("cannot load the notifications")?;
+        let watched =
+            Watched::load(options.data_dir.clone()).context("cannot load the watched repos")?;
+        let records =
+            Records::load(options.data_dir.clone()).context("cannot load the worktree records")?;
         let supervisor = Supervisor::open(&options.data_dir, options.supervisor)
             .context("cannot start the supervisor")?;
         let registry = Arc::new(Mutex::new(registry));
@@ -122,6 +134,9 @@ impl App {
             tokens: Arc::default(),
             secret_changes: Arc::default(),
             removing: Arc::default(),
+            removing_worktrees: Arc::default(),
+            watched,
+            records,
             data_dir: options.data_dir,
             home: options.home,
             ui_dir: options.ui_dir,
@@ -171,6 +186,42 @@ impl App {
         if self.removing().contains(workspace_id) {
             return Err(ApiError::refused(
                 "the workspace is being removed; nothing of it can be started or built",
+            ));
+        }
+        Ok(())
+    }
+
+    fn removing_worktrees(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.removing_worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Like [`App::begin_removal`] for the services inside a worktree. `path` must come
+    /// from `hub_git::resolve_path`.
+    pub(crate) fn begin_worktree_removal(
+        &self,
+        path: &Path,
+    ) -> Result<WorktreeRemoval<'_>, ApiError> {
+        // A second one must not take the mark of the first away when it ends.
+        if !self.removing_worktrees().insert(path.to_owned()) {
+            return Err(ApiError::conflict("the worktree is already being removed"));
+        }
+        Ok(WorktreeRemoval {
+            app: self,
+            path: path.to_owned(),
+        })
+    }
+
+    /// Asked with the registry held, before a service in `cwd` is started.
+    pub(crate) fn require_worktree_kept(&self, cwd: &Path) -> Result<(), ApiError> {
+        if self
+            .removing_worktrees()
+            .iter()
+            .any(|worktree| is_inside(cwd, worktree))
+        {
+            return Err(ApiError::refused(
+                "the worktree is being removed; nothing in it can be started or built",
             ));
         }
         Ok(())
@@ -265,6 +316,18 @@ pub(crate) struct Removal<'a> {
 impl Drop for Removal<'_> {
     fn drop(&mut self) {
         self.app.removing().remove(&self.workspace_id);
+    }
+}
+
+/// A worktree removal under way; see [`App::begin_worktree_removal`].
+pub(crate) struct WorktreeRemoval<'a> {
+    app: &'a App,
+    path: PathBuf,
+}
+
+impl Drop for WorktreeRemoval<'_> {
+    fn drop(&mut self) {
+        self.app.removing_worktrees().remove(&self.path);
     }
 }
 

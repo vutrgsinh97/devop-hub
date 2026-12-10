@@ -20,7 +20,7 @@ function newsOf(items: TaskItem[]): string[] {
 
 function promptText(title: string, url: string, news: string[]): string {
   const lines = [title, url];
-  if (news.length > 0) lines.push(`Mới: ${news.join(", ")}`);
+  if (news.length > 0) lines.push(`New: ${news.join(", ")}`);
   return lines.join("\n");
 }
 

@@ -8,13 +8,16 @@ mod git;
 mod host;
 mod info;
 mod notifications;
+mod records;
 mod router;
 mod services;
 mod shared_env;
 mod state;
 mod tasks;
 mod views;
+mod watched;
 mod workspaces;
+mod worktrees;
 
 use std::future::{Future, IntoFuture};
 use std::io;

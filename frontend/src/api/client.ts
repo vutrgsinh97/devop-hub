@@ -23,6 +23,7 @@ import type {
   TaskSource,
   TaskSourceName,
   Workspace,
+  WorktreeListing,
 } from "@/types";
 
 /** An answer of the background service that refuses the request. */
@@ -272,6 +273,28 @@ export function checkoutBranch(
   return request("POST", `${gitPath(workspaceId, target)}/checkout`, { branch });
 }
 
+/** Of the repositories of all sources and of the watched ones. */
+export function listWorktrees(): Promise<WorktreeListing> {
+  return request("GET", "/api/worktrees");
+}
+
+/** `git worktree remove`; `path` is one of the listed worktrees. */
+export function removeWorktree(path: string): Promise<void> {
+  return request("POST", "/api/worktrees/remove", { path });
+}
+
+/** The folders watched besides the sources. */
+export async function listWatchedRepos(): Promise<string[]> {
+  const { repos } = await request<{ repos: string[] }>("GET", "/api/worktrees/repos");
+  return repos;
+}
+
+/** Replaces the whole watch list and returns it as saved. */
+export async function saveWatchedRepos(repos: string[]): Promise<string[]> {
+  const saved = await request<{ repos: string[] }>("PUT", "/api/worktrees/repos", { repos });
+  return saved.repos;
+}
+
 export function stopWorkspace(workspaceId: string): Promise<StopResult> {
   return request("POST", `${workspacePath(workspaceId)}/stop`);
 }
@@ -289,8 +312,10 @@ export function listTaskSources(): Promise<TaskSource[]> {
   return request("GET", "/api/tasks/sources");
 }
 
-export function listTaskItems(source: TaskSourceName): Promise<ListedTaskItem[]> {
-  return request("GET", `/api/tasks/items?source=${source}`);
+/** `unseenOnly`: only the items not yet seen. */
+export function listTaskItems(source: TaskSourceName, unseenOnly = false): Promise<ListedTaskItem[]> {
+  const seen = unseenOnly ? "&seen=false" : "";
+  return request("GET", `/api/tasks/items?source=${source}${seen}`);
 }
 
 /** Hidden issues only with `includeHidden`. */

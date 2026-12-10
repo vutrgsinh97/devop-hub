@@ -2,7 +2,7 @@
 //! second clone that plays another person. Nothing touches the network.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -380,6 +380,388 @@ async fn a_rename_is_one_change() {
     let fixture = fixture();
     git(&fixture.work, &["mv", "first", "renamed"]);
     assert_eq!(Git::new().status(&fixture.work).await.unwrap().changes, 1);
+}
+
+/// A detached worktree of `work` on `origin/main`, next to it.
+fn add_worktree(fixture: &Fixture, name: &str) -> PathBuf {
+    let path = fixture.work.parent().unwrap().join(name);
+    git(
+        &fixture.work,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            path.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    path
+}
+
+#[tokio::test]
+async fn worktrees_are_listed_with_the_main_one_first_from_any_of_them() {
+    let fixture = fixture();
+    let detached = add_worktree(&fixture, "_wt-1");
+    let named = fixture.work.parent().unwrap().join("_wt-2");
+    git(
+        &fixture.work,
+        &["worktree", "add", "-b", "topic", named.to_str().unwrap()],
+    );
+    let sha = git(&fixture.work, &["rev-parse", "HEAD"]);
+
+    let hub = Git::new();
+    let found = hub.worktrees(&fixture.work).await.unwrap();
+    let seen: Vec<_> = found
+        .iter()
+        .map(|w| (&w.path, w.branch.as_deref(), w.detached, w.is_main))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (&fixture.work, Some("main"), false, true),
+            (&detached, None, true, false),
+            (&named, Some("topic"), false, false),
+        ]
+    );
+    assert!(found.iter().all(|w| w.head == sha[..7]));
+    assert!(found.iter().all(|w| !w.locked && !w.prunable));
+    assert_eq!(hub.worktrees(&detached).await.unwrap(), found);
+}
+
+#[tokio::test]
+async fn the_last_commit_time_is_the_one_of_head() {
+    let fixture = fixture();
+    // Also when signatures are to be shown with every log.
+    git(&fixture.work, &["config", "log.showSignature", "true"]);
+    let made = git(
+        &fixture.work,
+        &["log", "-1", "--no-show-signature", "--format=%ct"],
+    );
+    let path = add_worktree(&fixture, "_wt-1");
+
+    let hub = Git::new();
+    assert_eq!(hub.last_commit_at(&path).await, Ok(made.parse().unwrap()));
+    // Nothing to give without a commit.
+    git(&fixture.work, &["switch", "--orphan", "empty"]);
+    assert!(hub.last_commit_at(&fixture.work).await.is_err());
+}
+
+#[tokio::test]
+async fn a_worktree_is_added_detached_or_on_a_new_branch() {
+    let fixture = fixture();
+    let base = fixture.work.parent().unwrap();
+    // A commit and a branch that only the fetch brings.
+    commit(&fixture.other, "second", "2");
+    git(&fixture.other, &["push", "origin", "main:uat"]);
+    let hub = Git::new();
+
+    let detached = base.join("_wt-1/work");
+    hub.add_worktree(&fixture.work, &detached, "origin/uat", None)
+        .await
+        .unwrap();
+    assert!(detached.join("second").exists());
+    let named = base.join("_wt-2/work");
+    hub.add_worktree(&fixture.work, &named, "origin/uat", Some("topic/a"))
+        .await
+        .unwrap();
+
+    let listed = hub.worktrees(&fixture.work).await.unwrap();
+    let of = |path: &Path| listed.iter().find(|found| found.path == path).unwrap();
+    assert!(of(&detached).detached);
+    assert_eq!(of(&named).branch.as_deref(), Some("topic/a"));
+    // Not tracking the remote base, though git would by default.
+    assert_eq!(hub.status(&named).await.unwrap().upstream, None);
+
+    // `topic` is only the start of an existing name, which git itself then refuses.
+    let error = hub
+        .add_worktree(
+            &fixture.work,
+            &base.join("_wt-3/work"),
+            "main",
+            Some("topic"),
+        )
+        .await;
+    assert!(matches!(error, Err(Error::Failed(_))), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_worktree_is_not_added_over_a_folder_a_branch_or_a_missing_base() {
+    let fixture = fixture();
+    let base = fixture.work.parent().unwrap();
+    let target = base.join("_wt-1/work");
+    let hub = Git::new();
+    let add = |path: PathBuf, from: &'static str, branch: Option<&'static str>| {
+        let (hub, root) = (hub.clone(), fixture.work.clone());
+        async move { hub.add_worktree(&root, &path, from, branch).await }
+    };
+    let text = str::to_owned;
+
+    assert_eq!(
+        add(target.clone(), "nothing", None).await,
+        Err(Error::UnknownBase(text("nothing")))
+    );
+    assert_eq!(
+        add(target.clone(), "main", Some("main")).await,
+        Err(Error::BranchExists(text("main")))
+    );
+    assert_eq!(
+        add(target.clone(), "main", Some("a..b")).await,
+        Err(Error::InvalidBranch(text("a..b")))
+    );
+    assert!(!base.join("_wt-1").exists());
+
+    // Even an empty folder, which git would take.
+    fs::create_dir_all(&target).unwrap();
+    assert_eq!(
+        add(target.clone(), "main", None).await,
+        Err(Error::FolderExists(target.display().to_string()))
+    );
+    // A link that leads nowhere is there too.
+    let link = base.join("_wt-1/link");
+    symlink(base.join("nowhere"), &link).unwrap();
+    assert_eq!(
+        add(link.clone(), "main", None).await,
+        Err(Error::FolderExists(link.display().to_string()))
+    );
+    assert_eq!(
+        add(fixture.work.join("inside"), "main", None).await,
+        Err(Error::InsideCheckout(fixture.work.display().to_string()))
+    );
+    assert_eq!(hub.worktrees(&fixture.work).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_branch_name_that_already_resolves_is_refused() {
+    let fixture = fixture();
+    let target = fixture.work.parent().unwrap().join("_wt-1/work");
+    git(&fixture.work, &["tag", "v1"]);
+    let hub = Git::new();
+
+    for name in ["origin/main", "@", "origin", "v1"] {
+        assert_eq!(
+            hub.add_worktree(&fixture.work, &target, "main", Some(name))
+                .await,
+            Err(Error::ResolvingBranch(name.to_owned())),
+        );
+    }
+    assert_eq!(hub.worktrees(&fixture.work).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_worktree_is_not_added_where_git_still_has_one_registered() {
+    let fixture = fixture();
+    let base = fixture.work.parent().unwrap();
+    let target = base.join("_wt-1/work");
+    let hub = Git::new();
+    hub.add_worktree(&fixture.work, &target, "main", None)
+        .await
+        .unwrap();
+    // Prunable from now on.
+    fs::rename(&target, base.join("moved-away")).unwrap();
+
+    assert_eq!(
+        hub.add_worktree(&fixture.work, &target, "main", Some("topic"))
+            .await,
+        Err(Error::Registered(target.display().to_string())),
+    );
+    assert_eq!(git(&fixture.work, &["branch", "--list", "topic"]), "");
+}
+
+#[tokio::test]
+async fn a_failed_add_names_the_branch_it_left_behind() {
+    let fixture = fixture();
+    let around = fixture.work.parent().unwrap().join("_wt-1");
+    // Git makes the branch first and then cannot make the folder.
+    fs::create_dir(&around).unwrap();
+    fs::set_permissions(&around, fs::Permissions::from_mode(0o500)).unwrap();
+    let hub = Git::new();
+
+    let error = hub
+        .add_worktree(&fixture.work, &around.join("work"), "main", Some("topic"))
+        .await;
+    fs::set_permissions(&around, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(
+        matches!(&error, Err(Error::BranchLeft { branch, .. }) if branch == "topic"),
+        "{error:?}"
+    );
+    assert_ne!(git(&fixture.work, &["branch", "--list", "topic"]), "");
+}
+
+#[tokio::test]
+async fn a_clean_worktree_is_removed_with_its_ignored_files() {
+    let fixture = fixture();
+    commit(&fixture.work, ".gitignore", ".env\n");
+    git_push(&fixture.work);
+    let path = add_worktree(&fixture, "_wt-1");
+    fs::write(path.join(".env"), "SECRET=1").unwrap();
+
+    let hub = Git::new();
+    assert_eq!(hub.remove_worktree(&fixture.work, &path).await, Ok(()));
+    assert!(!path.exists());
+    assert_eq!(hub.worktrees(&fixture.work).await.unwrap().len(), 1);
+}
+
+/// The refusal, after checking that nothing was removed.
+async fn refused(fixture: &Fixture, path: &Path) -> Error {
+    let hub = Git::new();
+    let before = hub.worktrees(&fixture.work).await.unwrap();
+    let error = hub
+        .remove_worktree(&fixture.work, path)
+        .await
+        .expect_err("the removal must be refused");
+    assert_eq!(hub.worktrees(&fixture.work).await.unwrap(), before);
+    error
+}
+
+#[tokio::test]
+async fn the_main_worktree_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    assert_eq!(refused(&fixture, &fixture.work).await, Error::MainWorktree);
+    // Also when asked from another worktree.
+    assert_eq!(
+        Git::new().remove_worktree(&path, &fixture.work).await,
+        Err(Error::MainWorktree)
+    );
+}
+
+#[tokio::test]
+async fn a_folder_that_is_not_listed_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    // Another repository, the folder around the worktree and a folder that does not exist.
+    for unlisted in [fixture.other.clone(), path.join(".."), path.join("nope")] {
+        let error = refused(&fixture, &unlisted).await;
+        assert!(matches!(error, Error::UnknownWorktree(_)), "{error:?}");
+    }
+    assert!(fixture.other.exists() && path.exists());
+}
+
+#[tokio::test]
+async fn a_locked_worktree_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    git(&fixture.work, &["worktree", "lock", path.to_str().unwrap()]);
+    assert_eq!(refused(&fixture, &path).await, Error::Locked);
+}
+
+#[tokio::test]
+async fn a_worktree_with_changes_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    fs::write(path.join("untracked"), "x").unwrap();
+    assert_eq!(refused(&fixture, &path).await, Error::Dirty);
+    assert!(path.join("untracked").exists());
+}
+
+#[tokio::test]
+async fn untracked_files_are_kept_even_if_status_is_set_to_hide_them() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    git(
+        &fixture.work,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    fs::write(path.join("untracked"), "x").unwrap();
+    let error = refused(&fixture, &path).await;
+    assert!(matches!(error, Error::Failed(_)), "{error:?}");
+    assert!(path.join("untracked").exists());
+}
+
+#[tokio::test]
+async fn a_detached_head_that_no_ref_contains_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    commit(&path, "only-here", "1");
+    assert_eq!(refused(&fixture, &path).await, Error::UnreachableHead);
+
+    git(&path, &["branch", "kept"]);
+    assert_eq!(
+        Git::new().remove_worktree(&fixture.work, &path).await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_worktree_whose_folder_is_gone_is_not_removed() {
+    let fixture = fixture();
+    let path = add_worktree(&fixture, "_wt-1");
+    fs::rename(&path, path.with_extension("moved")).unwrap();
+    assert_eq!(refused(&fixture, &path).await, Error::Prunable);
+}
+
+#[tokio::test]
+async fn a_worktree_with_another_one_inside_is_not_removed() {
+    let fixture = fixture();
+    commit(&fixture.work, ".gitignore", ".worktrees/\n");
+    git_push(&fixture.work);
+    let outer = add_worktree(&fixture, "_wt-outer");
+    let inner = outer.join(".worktrees/inner");
+    git(
+        &fixture.work,
+        &["worktree", "add", "-b", "inner", inner.to_str().unwrap()],
+    );
+    fs::write(inner.join("unsaved"), "x").unwrap();
+    git(
+        &fixture.work,
+        &["worktree", "lock", inner.to_str().unwrap()],
+    );
+
+    let nested = Error::Nested(inner.display().to_string());
+    assert_eq!(refused(&fixture, &outer).await, nested);
+    assert!(inner.join("unsaved").exists());
+
+    // The list shows the same reason.
+    let hub = Git::new();
+    let listed = hub.worktrees(&fixture.work).await.unwrap();
+    let row = listed.iter().find(|w| w.path == outer).unwrap();
+    assert_eq!(hub.inspect(row, &listed).await.refusal, Some(nested));
+}
+
+#[tokio::test]
+async fn a_worktree_inside_is_found_when_git_knows_it_by_a_link() {
+    let fixture = fixture();
+    commit(&fixture.work, ".gitignore", ".worktrees/\n");
+    git_push(&fixture.work);
+    let outer = add_worktree(&fixture, "_wt-outer");
+    let elsewhere = fixture.work.parent().unwrap().join("elsewhere");
+    let inner = elsewhere.join("inner");
+    git(
+        &fixture.work,
+        &["worktree", "add", "--detach", inner.to_str().unwrap()],
+    );
+    // Moved into the other worktree and linked back: git still lists the old path.
+    fs::rename(&elsewhere, outer.join(".worktrees")).unwrap();
+    symlink(outer.join(".worktrees"), &elsewhere).unwrap();
+
+    assert_eq!(
+        refused(&fixture, &outer).await,
+        Error::Nested(inner.display().to_string())
+    );
+    assert!(inner.exists());
+}
+
+#[tokio::test]
+async fn a_linked_folder_is_removed_as_a_link_and_its_target_stays() {
+    let fixture = fixture();
+    commit(&fixture.work, ".gitignore", "node_modules\n");
+    git_push(&fixture.work);
+    let path = add_worktree(&fixture, "_wt-1");
+    let shared = fixture.work.parent().unwrap().join("shared_modules");
+    fs::create_dir_all(shared.join("pkg")).unwrap();
+    fs::write(shared.join("pkg/index.js"), "kept").unwrap();
+    symlink(&shared, path.join("node_modules")).unwrap();
+
+    assert_eq!(
+        Git::new().remove_worktree(&fixture.work, &path).await,
+        Ok(())
+    );
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read_to_string(shared.join("pkg/index.js")).unwrap(),
+        "kept"
+    );
 }
 
 #[tokio::test]

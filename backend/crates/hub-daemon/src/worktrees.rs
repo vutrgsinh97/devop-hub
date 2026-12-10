@@ -1,0 +1,595 @@
+//! The worktrees of the repositories of all sources and of the watched folders, with the
+//! hub services inside them. One can be created for a ticket. A worktree is removed only on
+//! request, and never while a service in it is not idle.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use hub_core::{Registry, ServiceRuntime, ServiceStatus};
+use hub_discovery::repository_root;
+use hub_git::{GitStatus, Worktree, resolve_path};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::App;
+use crate::error::{ApiError, ApiJson, ApiResult, blocking};
+use crate::records::Record;
+use crate::workspaces::is_idle;
+
+/// Folders agents name `_wt-<ticket>` or `_wt-<ticket>-<suffix>`.
+const TICKET_PREFIX: &str = "_wt-";
+/// Where the Claude app makes its worktrees, inside the repository.
+const CLAUDE_FOLDER: &str = "/.claude/worktrees/";
+/// In characters.
+const AGENT_LABEL_LIMIT: usize = 100;
+
+#[derive(Serialize)]
+pub(crate) struct Listing {
+    repos: Vec<RepoView>,
+    /// Records of created worktrees that are no longer there.
+    gone: Vec<Record>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoView {
+    /// The main worktree, or the folder that was asked about if git failed there.
+    root: PathBuf,
+    from_source: bool,
+    watched: bool,
+    error: Option<String>,
+    worktrees: Vec<WorktreeView>,
+}
+
+/// Who made a worktree, as far as the records and its path tell.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Origin {
+    Main,
+    Hub,
+    Claude,
+    Agent,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TicketSource {
+    Record,
+    Branch,
+    Folder,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorktreeView {
+    #[serde(flatten)]
+    worktree: Worktree,
+    status: Option<GitStatus>,
+    origin: Origin,
+    ticket: Option<u64>,
+    ticket_source: Option<TicketSource>,
+    /// The label given when the hub created it.
+    agent: Option<String>,
+    /// When the hub created it, in seconds since the Unix epoch.
+    created_at: Option<u64>,
+    /// Of the `HEAD` commit, in seconds since the Unix epoch.
+    last_commit_at: Option<u64>,
+    services: Vec<ServiceInside>,
+    /// Why removing it would be refused.
+    remove_blocked: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ServiceInside {
+    id: String,
+    name: String,
+    status: ServiceStatus,
+    ports: Vec<u16>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Remove {
+    path: PathBuf,
+}
+
+struct Repo {
+    root: PathBuf,
+    from_source: bool,
+    watched: bool,
+    worktrees: hub_git::Result<Vec<Worktree>>,
+}
+
+/// The repositories of all sources and their services and of the watched folders, each
+/// once, ordered by the folder of the main worktree.
+async fn repos(app: &App) -> ApiResult<Vec<Repo>> {
+    let folders: Vec<PathBuf> = {
+        let registry = app.registry();
+        let sources = registry
+            .list()
+            .iter()
+            .flat_map(|workspace| &workspace.sources);
+        sources
+            .flat_map(|source| {
+                let services = source.services.iter().map(|service| &service.cwd);
+                std::iter::once(&source.path).chain(services)
+            })
+            .cloned()
+            .collect()
+    };
+    let home = app.home.clone();
+    let roots: BTreeSet<PathBuf> = blocking(move || {
+        Ok(folders
+            .iter()
+            .filter_map(|folder| repository_root(folder, &home))
+            .collect())
+    })
+    .await?;
+
+    let of_sources = roots.into_iter().map(|root| (root, true));
+    let watched = app.watched.folders().into_iter().map(|root| (root, false));
+    // Git runs for all of them at once.
+    let tasks: Vec<_> = of_sources
+        .chain(watched)
+        .map(|(folder, from_source)| {
+            let git = app.git.clone();
+            tokio::spawn(async move {
+                let worktrees = git.worktrees(&folder).await;
+                (folder, from_source, worktrees)
+            })
+        })
+        .collect();
+    let mut repos = BTreeMap::new();
+    for task in tasks {
+        let (folder, from_source, worktrees) = task
+            .await
+            .map_err(|error| ApiError::internal(format!("task failed: {error}")))?;
+        let root = match &worktrees {
+            Ok(found) => found.first().map_or(folder, |main| main.path.clone()),
+            Err(_) => folder,
+        };
+        // Several of the folders may be in worktrees of one repository.
+        let repo = repos.entry(resolve_path(&root)).or_insert_with(|| Repo {
+            root,
+            from_source: false,
+            watched: false,
+            worktrees,
+        });
+        repo.from_source |= from_source;
+        repo.watched |= !from_source;
+    }
+    Ok(repos.into_values().collect())
+}
+
+/// Every saved service of every workspace, as id, name and folder.
+fn saved_services(registry: &Registry) -> Vec<(String, String, PathBuf)> {
+    registry
+        .list()
+        .iter()
+        .flat_map(|workspace| &workspace.sources)
+        .flat_map(|source| &source.services)
+        .map(|service| {
+            let cwd = service.cwd.clone();
+            (service.id.clone(), service.name.clone(), cwd)
+        })
+        .collect()
+}
+
+/// Whether `folder` is `worktree` or below it. `worktree` must come from `resolve_path`.
+pub(crate) fn is_inside(folder: &FsPath, worktree: &FsPath) -> bool {
+    resolve_path(folder).starts_with(worktree)
+}
+
+/// The services in `worktree` that are running, building or in between.
+fn busy_services(app: &App, registry: &Registry, worktree: &FsPath) -> Vec<String> {
+    saved_services(registry)
+        .into_iter()
+        .filter(|(id, _, cwd)| is_inside(cwd, worktree) && !is_idle(app, id))
+        .map(|(_, name, _)| format!("\"{name}\""))
+        .collect()
+}
+
+fn busy_message(busy: &[String]) -> String {
+    format!(
+        "Services in this worktree are running or building: {}; stop them first",
+        busy.join(", ")
+    )
+}
+
+/// A number made of ASCII digits only; `parse` alone would also take a sign.
+fn number(digits: &str) -> Option<u64> {
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// From the name of the folder or, as in `_wt-<ticket>/<repo>`, of the one around it.
+fn folder_ticket(worktree: &FsPath) -> Option<u64> {
+    let of = |folder: &FsPath| {
+        let rest = folder.file_name()?.to_str()?.strip_prefix(TICKET_PREFIX)?;
+        number(rest.split_once('-').map_or(rest, |(first, _)| first))
+    };
+    of(worktree).or_else(|| of(worktree.parent()?))
+}
+
+/// The first `#<digits>` in the branch name.
+fn branch_ticket(branch: &str) -> Option<u64> {
+    branch.split('#').skip(1).find_map(|after| {
+        let end = after
+            .find(|character: char| !character.is_ascii_digit())
+            .unwrap_or(after.len());
+        number(&after[..end])
+    })
+}
+
+fn ticket(worktree: &Worktree, record: Option<&Record>) -> Option<(u64, TicketSource)> {
+    if let Some(record) = record {
+        return Some((record.ticket, TicketSource::Record));
+    }
+    if let Some(found) = worktree.branch.as_deref().and_then(branch_ticket) {
+        return Some((found, TicketSource::Branch));
+    }
+    folder_ticket(&worktree.path).map(|found| (found, TicketSource::Folder))
+}
+
+fn origin(worktree: &Worktree, record: Option<&Record>) -> Origin {
+    if worktree.is_main {
+        return Origin::Main;
+    }
+    if record.is_some() {
+        return Origin::Hub;
+    }
+    if worktree.path.to_string_lossy().contains(CLAUDE_FOLDER) {
+        return Origin::Claude;
+    }
+    if folder_ticket(&worktree.path).is_some() {
+        return Origin::Agent;
+    }
+    Origin::Other
+}
+
+async fn view(
+    app: &App,
+    worktree: Worktree,
+    listed: &[Worktree],
+    record: Option<Record>,
+) -> WorktreeView {
+    let inspection = app.git.inspect(&worktree, listed).await;
+    let last_commit_at = if worktree.prunable {
+        None
+    } else {
+        // A repository without a commit has none to give.
+        app.git.last_commit_at(&worktree.path).await.ok()
+    };
+    let folder = resolve_path(&worktree.path);
+    let (services, busy) = {
+        let registry = app.registry();
+        let services = saved_services(&registry)
+            .into_iter()
+            .filter(|(_, _, cwd)| is_inside(cwd, &folder))
+            .map(|(id, name, _)| {
+                let ServiceRuntime { status, ports, .. } = app.supervisor.runtime(&id);
+                ServiceInside {
+                    id,
+                    name,
+                    status,
+                    ports,
+                }
+            })
+            .collect();
+        (services, busy_services(app, &registry, &folder))
+    };
+    // The main worktree stays whatever runs in it, so that is the reason to give.
+    let remove_blocked = if !worktree.is_main && !busy.is_empty() {
+        Some(busy_message(&busy))
+    } else {
+        inspection.refusal.map(|refusal| refusal.to_string())
+    };
+    let ticket = ticket(&worktree, record.as_ref());
+    WorktreeView {
+        origin: origin(&worktree, record.as_ref()),
+        ticket: ticket.map(|(number, _)| number),
+        ticket_source: ticket.map(|(_, source)| source),
+        created_at: record.as_ref().map(|record| record.created_at),
+        agent: record.and_then(|record| record.agent),
+        worktree,
+        status: inspection.status,
+        last_commit_at,
+        services,
+        remove_blocked,
+    }
+}
+
+pub(crate) async fn list(State(app): State<App>) -> ApiResult<Json<Listing>> {
+    // Read before git is asked: a worktree created in between must not count as gone.
+    let mut unmatched: BTreeMap<PathBuf, Record> = app
+        .records
+        .all()
+        .into_iter()
+        .map(|record| (resolve_path(&record.path), record))
+        .collect();
+    let mut listed_repos = BTreeSet::new();
+    let mut listing = Vec::new();
+    for repo in repos(&app).await? {
+        let (found, error) = match repo.worktrees {
+            Ok(found) => (found, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        if error.is_none() {
+            listed_repos.insert(resolve_path(&repo.root));
+        }
+        // Git runs for all of them at once.
+        let found = Arc::new(found);
+        let tasks: Vec<_> = found
+            .iter()
+            .cloned()
+            .map(|worktree| {
+                let record = (!worktree.is_main)
+                    .then(|| unmatched.remove(&resolve_path(&worktree.path)))
+                    .flatten();
+                let (app, found) = (app.clone(), found.clone());
+                tokio::spawn(async move { view(&app, worktree, &found, record).await })
+            })
+            .collect();
+        let mut worktrees = Vec::new();
+        for task in tasks {
+            let view = task
+                .await
+                .map_err(|error| ApiError::internal(format!("task failed: {error}")))?;
+            worktrees.push(view);
+        }
+        listing.push(RepoView {
+            root: repo.root,
+            from_source: repo.from_source,
+            watched: repo.watched,
+            error,
+            worktrees,
+        });
+    }
+    // A folder that is there, of a repository that was not asked, may well be a worktree
+    // still. A record dropped by a removal in the meantime is not gone either.
+    let kept = app.records.all();
+    let gone = unmatched
+        .into_iter()
+        .filter(|(folder, record)| {
+            kept.contains(record)
+                && (!folder.exists() || listed_repos.contains(&resolve_path(&record.repo)))
+        })
+        .map(|(_, record)| record)
+        .collect();
+    Ok(Json(Listing {
+        repos: listing,
+        gone,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Create {
+    repo: PathBuf,
+    /// Digits, as a string or a number.
+    ticket: Value,
+    base: String,
+    branch: Option<String>,
+    agent: Option<String>,
+}
+
+fn requested_ticket(value: &Value) -> ApiResult<u64> {
+    match value {
+        Value::String(digits) => number(digits),
+        other => other.as_u64(),
+    }
+    .ok_or_else(|| ApiError::bad_request("the ticket must be a number made of digits only"))
+}
+
+/// A new worktree for a ticket, in `_wt-<ticket>/<repo folder>` next to the main one.
+pub(crate) async fn create(
+    State(app): State<App>,
+    ApiJson(body): ApiJson<Create>,
+) -> ApiResult<(StatusCode, Json<WorktreeView>)> {
+    let ticket = requested_ticket(&body.ticket)?;
+    let agent = body.agent.filter(|agent| !agent.is_empty());
+    if agent
+        .as_ref()
+        .is_some_and(|agent| agent.chars().count() > AGENT_LABEL_LIMIT)
+    {
+        return Err(ApiError::bad_request(format!(
+            "the agent label is longer than {AGENT_LABEL_LIMIT} characters"
+        )));
+    }
+    let unknown = || {
+        ApiError::not_found(format!(
+            "not the main worktree of a known repository: {}",
+            body.repo.display()
+        ))
+    };
+    // A relative path would be read from wherever the daemon was started.
+    if !body.repo.is_absolute() {
+        return Err(unknown());
+    }
+    let wanted = resolve_path(&body.repo);
+    let main = repos(&app)
+        .await?
+        .into_iter()
+        .filter_map(|repo| repo.worktrees.ok()?.into_iter().next())
+        .find(|main| resolve_path(&main.path) == wanted)
+        .ok_or_else(unknown)?
+        .path;
+    let (Some(parent), Some(name)) = (main.parent(), main.file_name()) else {
+        return Err(unknown());
+    };
+    let folder = parent.join(format!("{TICKET_PREFIX}{ticket}")).join(name);
+    let (base, branch) = (body.base, body.branch);
+    // In a task of its own: a request that is given up must not leave a worktree that is
+    // cut short or has no record.
+    let creation = tokio::spawn(async move {
+        let added = app
+            .git
+            .add_worktree(&main, &folder, &base, branch.as_deref())
+            .await;
+        // A worktree that is there despite the failure is the hub's too, so it is recorded.
+        let failure = match added {
+            Ok(()) => None,
+            Err(error @ hub_git::Error::WorktreeLeft { .. }) => Some(error),
+            Err(error) => return Err(error.into()),
+        };
+        let record = Record {
+            path: resolve_path(&folder),
+            repo: main.clone(),
+            ticket,
+            agent,
+            base,
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+        };
+        app.records.add(record.clone()).map_err(|error| {
+            ApiError::internal(format!(
+                "the worktree was created at {}, but its record was not saved: {error:#}",
+                folder.display()
+            ))
+        })?;
+        if let Some(failure) = failure {
+            return Err(ApiError::refused(format!("{failure}\nIt was recorded.")));
+        }
+        let listed = app.git.worktrees(&main).await?;
+        let worktree = listed
+            .iter()
+            .find(|worktree| resolve_path(&worktree.path) == record.path)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::internal(format!(
+                    "git does not list the new worktree: {}",
+                    folder.display()
+                ))
+            })?;
+        let view = view(&app, worktree, &listed, Some(record)).await;
+        Ok((StatusCode::CREATED, Json(view)))
+    });
+    creation
+        .await
+        .map_err(|error| ApiError::internal(format!("task failed: {error}")))?
+}
+
+pub(crate) async fn remove(
+    State(app): State<App>,
+    ApiJson(body): ApiJson<Remove>,
+) -> ApiResult<StatusCode> {
+    let path = body.path;
+    let repo = repos(&app)
+        .await?
+        .into_iter()
+        .find(|repo| {
+            repo.worktrees
+                .iter()
+                .flatten()
+                .any(|worktree| !worktree.is_main && worktree.path == path)
+        })
+        .ok_or_else(|| {
+            ApiError::not_found(format!(
+                "not a removable worktree of a known repository: {}",
+                path.display()
+            ))
+        })?;
+    // In a task of its own: a request that is given up must not cut a removal short.
+    let removal = tokio::spawn(async move {
+        // Once, while the whole folder is still there.
+        let folder = resolve_path(&path);
+        let _removal = {
+            // Held, so that no start can come between the check and the mark.
+            let registry = app.registry();
+            let busy = busy_services(&app, &registry, &folder);
+            if !busy.is_empty() {
+                return Err(ApiError::refused(busy_message(&busy)));
+            }
+            app.begin_worktree_removal(&folder)?
+        };
+        app.git.remove_worktree(&repo.root, &path).await?;
+        // The worktree is gone whatever happens to the record, which would then show so.
+        if let Err(error) = app.records.forget(&folder) {
+            tracing::warn!("cannot drop the record of {}: {error:#}", folder.display());
+        }
+        Ok(StatusCode::NO_CONTENT)
+    });
+    removal
+        .await
+        .map_err(|error| ApiError::internal(format!("task failed: {error}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worktree(path: &str, branch: Option<&str>, is_main: bool) -> Worktree {
+        Worktree {
+            path: path.into(),
+            head: String::new(),
+            branch: branch.map(str::to_owned),
+            detached: branch.is_none(),
+            locked: false,
+            prunable: false,
+            is_main,
+        }
+    }
+
+    fn record(ticket: u64) -> Record {
+        Record {
+            path: "/code/_wt-1/app".into(),
+            repo: "/code/app".into(),
+            ticket,
+            agent: None,
+            base: "origin/uat".into(),
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn the_folder_ticket_is_the_number_after_the_prefix() {
+        let of = |name: &str| folder_ticket(&FsPath::new("/code").join(name));
+        assert_eq!(of("_wt-4377"), Some(4377));
+        assert_eq!(of("_wt-4377-reopen"), Some(4377));
+        assert_eq!(of("_wt-4338/marketing"), Some(4338));
+        for other in ["_wt-", "_wt-a1", "_wt-12a", "_wt-+12", "wt-12", "app"] {
+            assert_eq!(of(other), None, "{other}");
+        }
+        assert_eq!(of("_wt-1/deeper/app"), None);
+    }
+
+    #[test]
+    fn the_ticket_is_the_record_then_the_branch_then_the_folder() {
+        let found = worktree("/code/_wt-2/app", Some("feature/#3-fix"), false);
+        assert_eq!(
+            ticket(&found, Some(&record(1))),
+            Some((1, TicketSource::Record))
+        );
+        assert_eq!(ticket(&found, None), Some((3, TicketSource::Branch)));
+        let found = worktree("/code/_wt-2/app", Some("topic-4"), false);
+        assert_eq!(ticket(&found, None), Some((2, TicketSource::Folder)));
+        assert_eq!(ticket(&worktree("/code/app", None, true), None), None);
+        assert_eq!(branch_ticket("#x/#12/#13"), Some(12));
+        assert_eq!(branch_ticket("a#"), None);
+    }
+
+    #[test]
+    fn the_origin_is_told_by_the_record_and_the_path() {
+        let of = |path: &str, is_main: bool| origin(&worktree(path, None, is_main), None);
+        let recorded = worktree("/code/_wt-1/app", None, false);
+        assert_eq!(origin(&recorded, Some(&record(1))), Origin::Hub);
+        assert_eq!(of("/code/app", true), Origin::Main);
+        assert_eq!(of("/code/_wt-1", true), Origin::Main);
+        assert_eq!(
+            of("/code/app/.claude/worktrees/kind-1a", false),
+            Origin::Claude
+        );
+        assert_eq!(of("/code/_wt-4377-reopen", false), Origin::Agent);
+        for other in ["/code/topic", "/code/.claude/other", "/code/_wt-x"] {
+            assert_eq!(of(other, false), Origin::Other, "{other}");
+        }
+    }
+}

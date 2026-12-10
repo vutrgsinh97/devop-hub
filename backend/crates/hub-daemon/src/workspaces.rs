@@ -124,16 +124,19 @@ fn find_source<'a>(workspace: Option<&'a Workspace>, source_id: &str) -> Option<
         .find(|source| source.id == source_id)
 }
 
-/// Refuses unless every service is stopped or exited, which excludes a running build.
+/// Stopped or exited, which excludes a running build.
+pub(crate) fn is_idle(app: &App, service_id: &str) -> bool {
+    matches!(
+        app.supervisor.runtime(service_id).status,
+        ServiceStatus::Stopped | ServiceStatus::Exited { .. }
+    )
+}
+
+/// Refuses unless every service is idle.
 fn require_idle<'a>(app: &App, services: impl IntoIterator<Item = &'a Service>) -> ApiResult<()> {
     let busy: Vec<String> = services
         .into_iter()
-        .filter(|service| {
-            !matches!(
-                app.supervisor.runtime(&service.id).status,
-                ServiceStatus::Stopped | ServiceStatus::Exited { .. }
-            )
-        })
+        .filter(|service| !is_idle(app, &service.id))
         .map(|service| format!("\"{}\"", service.name))
         .collect();
     if busy.is_empty() {

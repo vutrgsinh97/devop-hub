@@ -128,11 +128,28 @@ impl From<hub_git::Error> for ApiError {
         use hub_git::Error;
         let message = error.to_string();
         match error {
-            Error::UnknownBranch(_) => Self::bad_request(message),
+            Error::UnknownBranch(_)
+            | Error::InvalidBranch(_)
+            | Error::ResolvingBranch(_)
+            | Error::UnknownBase(_) => Self::bad_request(message),
+            Error::UnknownWorktree(_) => Self::not_found(message),
             Error::Busy => Self::conflict(message),
-            Error::Dirty | Error::NoUpstream | Error::Timeout | Error::Failed(_) => {
-                Self::refused(message)
-            }
+            Error::Dirty
+            | Error::NoUpstream
+            | Error::Timeout
+            | Error::MainWorktree
+            | Error::Locked
+            | Error::Prunable
+            | Error::UnreachableHead
+            | Error::Nested(_)
+            | Error::FetchFailed(_)
+            | Error::BranchExists(_)
+            | Error::FolderExists(_)
+            | Error::InsideCheckout(_)
+            | Error::Registered(_)
+            | Error::WorktreeLeft { .. }
+            | Error::BranchLeft { .. }
+            | Error::Failed(_) => Self::refused(message),
             Error::NotFound => Self::internal(message),
         }
     }
