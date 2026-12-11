@@ -247,6 +247,8 @@ export interface components {
             support: components["schemas"]["JobSupport"][];
             /** Format: int64 */
             ticket: number;
+            /** @description What it goes on without. */
+            warnings: string[];
             workspaceId: string;
         };
         JobBuild: components["schemas"]["BuildResult"] & {
@@ -569,7 +571,7 @@ export interface components {
          * @description What a job did with a service of a support repository.
          * @enum {string}
          */
-        SupportOutcome: "reused" | "started" | "restarted";
+        SupportOutcome: "reused" | "started" | "restarted" | "build_failed";
         SupportResult: {
             outcome: components["schemas"]["SupportOutcome"];
             serviceId: string;

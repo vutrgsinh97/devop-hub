@@ -286,6 +286,7 @@ pub(crate) async fn create(
             stopped_shared: Vec::new(),
             started: Vec::new(),
             restore_errors: Vec::new(),
+            warnings: Vec::new(),
         };
         app.jobs.add(job.clone()).map_err(unsaved)?;
         job

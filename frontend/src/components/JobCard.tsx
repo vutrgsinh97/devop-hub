@@ -51,7 +51,7 @@ interface JobCardProps {
 
 export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProps) {
   const { ticket, state, agent, kind, repos, services, reason, builds, endedAt, createdAt } = job;
-  const { restoreErrors, support } = job;
+  const { restoreErrors, support, warnings } = job;
   const acting = useRequest();
   const [rejecting, setRejecting] = useState(false);
   const card = useRef<HTMLLIElement>(null);
@@ -69,7 +69,8 @@ export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProp
     "removed service";
   const supportResult = ({ serviceId, outcome }: Job["support"][number]["results"][number]) => {
     const rebuilt = builds.some((build) => build.serviceId === serviceId && build.ok);
-    return `${nameOf(serviceId)} ${rebuilt ? "rebuilt + " : ""}${outcome}`;
+    const done = outcome === "build_failed" ? "build failed" : outcome;
+    return `${nameOf(serviceId)} ${rebuilt ? "rebuilt + " : ""}${done}`;
   };
 
   return (
@@ -156,6 +157,16 @@ export function JobCard({ job, serviceNames, highlighted, onActed }: JobCardProp
         )}
       </dl>
       {reason && <p className="[overflow-wrap:anywhere] whitespace-pre-line">Reason: {reason}</p>}
+      {warnings.length > 0 && (
+        <div className="text-destructive [overflow-wrap:anywhere]">
+          <p>Warnings:</p>
+          <ul className="list-disc pl-5">
+            {warnings.map((warning, index) => (
+              <li key={index}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {builds.length > 0 && (
         <ul className="grid gap-1">
           {builds.map((build) => (

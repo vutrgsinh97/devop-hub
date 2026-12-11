@@ -1936,10 +1936,11 @@ async fn what_support_services_were_built_from_is_kept_over_a_restart_of_the_dae
 }
 
 #[tokio::test]
-async fn a_failed_support_build_leaves_the_service_as_it_was_and_unrecorded() {
+async fn a_failed_support_build_is_skipped_with_a_warning_and_the_job_goes_on() {
     let sandbox = Sandbox::new();
     let daemon = sandbox.start().await;
-    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    let web = json!([{"name": "web", "run": SERVE, "build": "test -f marker"}]);
+    let setup = Setup::new(&sandbox, &daemon, web).await;
     setup.approval(&daemon, false).await;
     let broken = sandbox.root().join("broken");
     let build = format!("test ! -f '{}'", broken.display());
@@ -1953,16 +1954,250 @@ async fn a_failed_support_build_leaves_the_service_as_it_was_and_unrecorded() {
     push_to_uat(&sandbox);
     write(&broken, "");
 
-    for expected in ["running", "stopped"] {
+    // The only support build fails: the job's own service is still built and served.
+    let cases = [
+        (
+            2,
+            "running",
+            "iam: build failed, running the previous build",
+        ),
+        (3, "stopped", "iam: build failed, not running"),
+    ];
+    for (ticket, expected, warning) in cases {
         if expected == "stopped" {
             stop_service(&daemon, &iam.service).await;
         }
-        let failed = failed_support_job(&daemon, &setup, &[&iam]).await;
-        assert_eq!(failed["builds"][0]["ok"], false, "{failed}");
-        assert_eq!(failed["restoreErrors"], json!([]), "{failed}");
+        let id = support_job(&daemon, with_support(setup.request(ticket, "run"), &[&iam])).await;
+        let (status, ready) = daemon.get(&format!("/api/jobs/{id}/wait")).await;
+        assert_eq!(status, StatusCode::OK, "{ready}");
+        assert_eq!(ready["state"], "ready", "{ready}");
+        assert_eq!(ready["warnings"], json!([warning]), "{ready}");
+        assert_eq!(
+            ready["support"][0]["results"],
+            json!([{"serviceId": iam.service, "outcome": "build_failed"}])
+        );
+        assert_eq!(ready["support"][0]["refused"], Value::Null);
+        assert_eq!(ready["builds"][0]["ok"], false, "{ready}");
+        assert_eq!(ready["builds"][1]["ok"], true, "{ready}");
+        assert_eq!(daemon.status_of(&setup.services[0]).await, "running");
+        assert_eq!(held_by(&daemon, &iam.service).await, Value::Null);
         assert_eq!(daemon.status_of(&iam.service).await, expected);
         assert_eq!(recorded(&sandbox, &iam.service), Value::Null);
+
+        // Not the job's: a Stop of the user, or its exit, leaves the job ready.
+        if expected == "running" {
+            stop_service(&daemon, &iam.service).await;
+            assert_eq!(job_of(&daemon, &id).await["state"], "ready");
+            let (status, body) = daemon.action(&iam.service, "run").await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            daemon.wait_for_status(&iam.service, "running").await;
+        }
+        let over = done(&daemon, &id).await;
+        assert_eq!(over["warnings"], json!([warning]), "{over}");
+        assert_eq!(over["restoreErrors"], json!([]), "{over}");
+        assert_eq!(daemon.status_of(&iam.service).await, expected);
     }
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn the_support_services_after_a_failed_build_are_started_or_reused_as_usual() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    setup.approval(&daemon, false).await;
+    let broken = json!({"name": "iam", "run": SERVE, "build": "false"});
+    let iam = Support::new(&sandbox, &daemon, &setup.workspace, "iam", broken).await;
+    let billing = json!({"name": "billing", "run": SERVE});
+    let billing = Support::new(&sandbox, &daemon, &setup.workspace, "billing", billing).await;
+
+    for (ticket, outcome) in [(1, "started"), (2, "reused")] {
+        let request = with_support(setup.request(ticket, "run"), &[&iam, &billing]);
+        let id = support_job(&daemon, request).await;
+        let ready = wait_for_job(&daemon, &id, "ready").await;
+        assert_eq!(ready["support"][0]["results"][0]["outcome"], "build_failed");
+        assert_eq!(ready["support"][1]["results"][0]["outcome"], outcome);
+        assert_eq!(held_by(&daemon, &iam.service).await, Value::Null);
+        assert_eq!(
+            held_by(&daemon, &billing.service).await,
+            json!({"jobId": id, "ticket": ticket})
+        );
+        if ticket == 1 {
+            done(&daemon, &id).await;
+        } else {
+            act(&daemon, &id, "cancel").await;
+            wait_for_job(&daemon, &id, "cancelled").await;
+        }
+        assert_eq!(daemon.status_of(&iam.service).await, "stopped");
+        assert_eq!(daemon.status_of(&billing.service).await, "running");
+    }
+    assert_eq!(starts_of(&daemon, &iam).await, 0);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_support_build_that_takes_too_long_is_skipped() {
+    let mut sandbox = Sandbox::new();
+    sandbox.build_timeout = Duration::from_secs(1);
+    let daemon = sandbox.start().await;
+    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    setup.approval(&daemon, false).await;
+    let slow = json!({"name": "iam", "run": SERVE, "build": "exec sleep 300"});
+    let iam = Support::new(&sandbox, &daemon, &setup.workspace, "iam", slow).await;
+
+    // Stopped before the job, then running.
+    let cases = [
+        (1, "stopped", "iam: build took longer than 1 s, not running"),
+        (
+            2,
+            "running",
+            "iam: build took longer than 1 s, running the previous build",
+        ),
+    ];
+    for (ticket, expected, warning) in cases {
+        if expected == "running" {
+            let (status, body) = daemon.action(&iam.service, "run").await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            wait_for_lines(&daemon, &iam.service, &iam.line(), 1).await;
+        }
+        let id = support_job(&daemon, with_support(setup.request(ticket, "run"), &[&iam])).await;
+        let ready = wait_for_job(&daemon, &id, "ready").await;
+        assert_eq!(ready["support"][0]["results"][0]["outcome"], "build_failed");
+        assert_eq!(ready["warnings"], json!([warning]), "{ready}");
+        assert_eq!(ready["builds"][0]["interrupted"], true, "{ready}");
+        assert_eq!(daemon.status_of(&iam.service).await, expected);
+
+        // One row in the bell for each of these builds, and no failed job.
+        let (_, notifications) = daemon.get("/api/notifications").await;
+        let rows = notifications.as_array().unwrap();
+        assert_eq!(rows.len(), ticket as usize, "{notifications}");
+        assert_eq!(rows[0]["kind"], "build_failed", "{notifications}");
+        assert_eq!(rows[0]["serviceId"], iam.service);
+        assert_eq!(rows[0]["serviceName"], "iam");
+        done(&daemon, &id).await;
+    }
+    assert_eq!(starts_of(&daemon, &iam).await, 1);
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_support_service_that_exits_during_its_failed_build_is_started_again() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    setup.approval(&daemon, false).await;
+    let pid_file = sandbox.root().join("iam.pid");
+    let then = sandbox.root().join("then");
+    // Ends the running service, with time for that to be seen, and fails.
+    let build = format!(
+        "kill \"$(cat '{}')\"; sleep 0.5; [ -f '{1}' ] && sh '{1}'; exit 1",
+        pid_file.display(),
+        then.display()
+    );
+    let run = format!("echo $$ > '{}'; {SERVE}", pid_file.display());
+    let service = json!({"name": "iam", "run": run, "build": build});
+    let iam = Support::new(&sandbox, &daemon, &setup.workspace, "iam", service).await;
+    let (status, body) = daemon.action(&iam.service, "run").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_for_lines(&daemon, &iam.service, &iam.line(), 1).await;
+
+    let id = support_job(&daemon, with_support(setup.request(1, "run"), &[&iam])).await;
+    let ready = wait_for_job(&daemon, &id, "ready").await;
+    assert_eq!(
+        ready["warnings"],
+        json!(["iam: build failed, started again with the previous build"]),
+        "{ready}"
+    );
+    assert_eq!(ready["support"][0]["results"][0]["outcome"], "build_failed");
+    assert_eq!(held_by(&daemon, &iam.service).await, Value::Null);
+    wait_for_lines(&daemon, &iam.service, &iam.line(), 2).await;
+    daemon.wait_for_status(&iam.service, "running").await;
+    // A later Stop of the user is not undone by the end of the job.
+    stop_service(&daemon, &iam.service).await;
+    let over = done(&daemon, &id).await;
+    assert_eq!(over["restoreErrors"], json!([]), "{over}");
+    assert_eq!(daemon.status_of(&iam.service).await, "stopped");
+
+    // It cannot be started again once its folder is gone: the job goes on all the same.
+    let (status, body) = daemon.action(&iam.service, "run").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    wait_for_lines(&daemon, &iam.service, &iam.line(), 3).await;
+    write(&then, "mv \"$PWD\" \"$PWD.gone\"");
+    let id = support_job(&daemon, with_support(setup.request(2, "run"), &[&iam])).await;
+    let ready = wait_for_job(&daemon, &id, "ready").await;
+    let warning = text(&ready["warnings"][0]);
+    assert!(
+        warning.starts_with("iam: build failed, not running (cannot start it again: "),
+        "{warning}"
+    );
+    done(&daemon, &id).await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn the_stream_tells_that_the_hold_of_a_skipped_support_service_has_ended() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    setup.approval(&daemon, false).await;
+    let broken = json!({"name": "iam", "run": SERVE, "build": "false"});
+    let iam = Support::new(&sandbox, &daemon, &setup.workspace, "iam", broken).await;
+    let mut events = daemon.events("").await;
+
+    support_job(&daemon, with_support(setup.request(1, "run"), &[&iam])).await;
+    events
+        .until("status", |data| {
+            data["serviceId"] == iam.service && data["runtime"]["heldBy"]["ticket"] == 1
+        })
+        .await;
+    events
+        .until("job", |job| job["warnings"][0].is_string())
+        .await;
+    events
+        .until("status", |data| {
+            data["serviceId"] == iam.service && data["runtime"]["heldBy"].is_null()
+        })
+        .await;
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn jobs_saved_without_warnings_still_load() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let setup = Setup::new(&sandbox, &daemon, json!([{"name": "web", "run": SERVE}])).await;
+    let id = setup.job(&daemon, 7, "run").await;
+    let (status, cancelled) = act(&daemon, &id, "cancel").await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    daemon.shut_down().await;
+
+    let path = sandbox.root().join("data/jobs.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let job = saved[0].as_object_mut().unwrap();
+    assert!(job.remove("warnings").is_some());
+    fs::write(&path, saved.to_string()).unwrap();
+
+    let daemon = sandbox.start().await;
+    assert_eq!(job_of(&daemon, &id).await["warnings"], json!([]));
+    daemon.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_failed_build_of_the_jobs_own_service_still_fails_it_after_a_skipped_support() {
+    let sandbox = Sandbox::new();
+    let daemon = sandbox.start().await;
+    let web = json!([{"name": "web", "run": SERVE, "build": "false"}]);
+    let setup = Setup::new(&sandbox, &daemon, web).await;
+    setup.approval(&daemon, false).await;
+    let broken = json!({"name": "iam", "run": SERVE, "build": "false"});
+    let iam = Support::new(&sandbox, &daemon, &setup.workspace, "iam", broken).await;
+
+    let failed = failed_support_job(&daemon, &setup, &[&iam]).await;
+    assert_eq!(failed["reason"], "build failed: \"web\"", "{failed}");
+    assert_eq!(
+        failed["warnings"],
+        json!(["iam: build failed, not running"])
+    );
     daemon.shut_down().await;
 }
 

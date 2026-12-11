@@ -280,6 +280,10 @@ Decisions (user, 2026-12-10, locked with the plan):
   in `support.json` in the data folder.
 - Support services are held while the job is active, `ready` waits for them too, and one that exits fails the job.
   At the job's end they are left running.
+- A support build that fails or takes too long does not fail the job (user, 2026-12-11): that service gets outcome
+  `build_failed` and a line in the job's `warnings`, is not held or waited for, and one that was running keeps the
+  previous build; if its process died during that build, it is started again at once. A build stopped for taking
+  too long is in the bell as a failed build. The diff repos go on, even if every support build failed.
 - A job waits while another active job has its support repo, in `repos` or in `support`.
 - Every failed job is in the notification bell with its reason; the row opens the Queue page.
 

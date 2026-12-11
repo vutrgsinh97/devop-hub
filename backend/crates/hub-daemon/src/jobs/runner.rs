@@ -214,38 +214,21 @@ pub(super) async fn build(
 ) -> Result<(), String> {
     let mut failed = Vec::new();
     for service in services {
-        if service.build.is_none() {
-            continue;
-        }
-        if settle_unless_ending(app, &service.id, asked).await {
-            return Ok(());
-        }
-        app.jobs.set_building(&service.id, true);
-        let built = limited_build(app, service, asked).await;
-        app.jobs.set_building(&service.id, false);
-        let (result, too_long) = built?;
-        let ok = result.ok;
-        save(app, &job.id, |job| {
-            job.builds.push(JobBuild {
-                service_id: service.id.clone(),
-                name: service.name.clone(),
-                result,
-            });
-        })?;
-        if is_ending(asked) {
-            return Ok(());
-        }
-        if !ok && too_long {
-            return Err(format!(
-                "the build of \"{}\" took longer than {} and was stopped",
-                service.name,
-                spoken(app.build_timeout)
-            ));
-        }
-        if !ok {
-            failed.push(format!("\"{}\"", service.name));
-            if job.kind == JobKind::Run {
-                break;
+        match build_one(app, job, service, asked).await? {
+            Built::Ok => {}
+            Built::Ended => return Ok(()),
+            Built::TooLong => {
+                return Err(format!(
+                    "the build of \"{}\" took longer than {} and was stopped",
+                    service.name,
+                    spoken(app.build_timeout)
+                ));
+            }
+            Built::Failed => {
+                failed.push(format!("\"{}\"", service.name));
+                if job.kind == JobKind::Run {
+                    break;
+                }
             }
         }
     }
@@ -253,6 +236,52 @@ pub(super) async fn build(
         return Ok(());
     }
     Err(format!("build failed: {}", failed.join(", ")))
+}
+
+/// How the build of one service of a job went.
+pub(super) enum Built {
+    /// Also of a service without a build command.
+    Ok,
+    Failed,
+    TooLong,
+    /// An end was asked for, whatever became of the build.
+    Ended,
+}
+
+/// Builds the service, if it has a build command, and records the result with the job.
+pub(super) async fn build_one(
+    app: &App,
+    job: &Job,
+    service: &Service,
+    asked: &Asked,
+) -> Result<Built, String> {
+    if service.build.is_none() {
+        return Ok(Built::Ok);
+    }
+    if settle_unless_ending(app, &service.id, asked).await {
+        return Ok(Built::Ended);
+    }
+    app.jobs.set_building(&service.id, true);
+    let built = limited_build(app, service, asked).await;
+    app.jobs.set_building(&service.id, false);
+    let (result, too_long) = built?;
+    let ok = result.ok;
+    save(app, &job.id, |job| {
+        job.builds.push(JobBuild {
+            service_id: service.id.clone(),
+            name: service.name.clone(),
+            result,
+        });
+    })?;
+    Ok(if is_ending(asked) {
+        Built::Ended
+    } else if ok {
+        Built::Ok
+    } else if too_long {
+        Built::TooLong
+    } else {
+        Built::Failed
+    })
 }
 
 /// Builds, and stops the build when an end is asked for or when it takes too long, which
@@ -308,9 +337,13 @@ fn start_in_run_folder(
         .map_err(|error| error.message().to_owned())
 }
 
-/// Waits, with the job `ready` once every service runs, until it is asked to end, times
-/// out, or one of its services ends.
+/// Waits, with the job `ready` once every service it holds runs, until it is asked to end,
+/// times out, or one of those ends.
 async fn serve(app: &App, job: &Job, asked: &mut Asked) {
+    // As saved by now: what it holds is known only once it is prepared.
+    let Some(job) = &app.jobs.get(&job.id) else {
+        return;
+    };
     // Before the services are looked at, so that no change falls in between.
     let mut events = app.supervisor.subscribe();
     let mut deadline = None;
@@ -386,7 +419,7 @@ async fn restore(app: &App, job_id: &str, cut_short: &[String]) {
     };
     let mut errors = Vec::new();
     // What the user stopped while the job was building it.
-    for service_id in app.jobs.take_stops(job.held()) {
+    for service_id in app.jobs.take_stops(job.asked_services()) {
         errors.extend(stop(app, &service_id).await.err());
     }
     for service_id in &job.started {
@@ -427,7 +460,7 @@ async fn restore(app: &App, job_id: &str, cut_short: &[String]) {
     }
 }
 
-async fn start_shared(app: &App, service_id: &str) -> Result<(), ApiError> {
+pub(super) async fn start_shared(app: &App, service_id: &str) -> Result<(), ApiError> {
     with_env(
         app,
         service_id,

@@ -214,7 +214,8 @@ async fn forward(
 
 /// The job, then the state of its services, whose holder may have changed with it.
 async fn send_job(app: &App, outbox: &mpsc::Sender<SseEvent>, job: Job) -> bool {
-    let services: Vec<String> = job.held().cloned().collect();
+    // Also those it no longer holds, which has to be told as well.
+    let services: Vec<String> = job.asked_services().cloned().collect();
     if !send(outbox, &Message::Job(Box::new(job))).await {
         return false;
     }

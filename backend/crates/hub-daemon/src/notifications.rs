@@ -187,6 +187,35 @@ impl Notifications {
         self.add_for_job(Kind::JobFailed, workspace_id, job_id, ticket, reason);
     }
 
+    /// For a build whose failure the watcher does not see, like one stopped for time.
+    pub fn build_failed(&self, workspace_id: &str, service_id: &str, service_name: &str) {
+        let kind = Kind::BuildFailed;
+        self.add_for_service(kind, workspace_id, service_id, service_name, None);
+    }
+
+    fn add_for_service(
+        &self,
+        kind: Kind,
+        workspace_id: &str,
+        service_id: &str,
+        service_name: &str,
+        detail: Option<ExitReason>,
+    ) {
+        self.add(Notification {
+            id: new_id("ntf"),
+            kind,
+            service_id: service_id.to_owned(),
+            service_name: service_name.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            job_id: None,
+            ticket: None,
+            reason: None,
+            detail,
+            created_at: now_ms(),
+            read_at: None,
+        });
+    }
+
     fn add_for_job(
         &self,
         kind: Kind,
@@ -323,19 +352,13 @@ pub(crate) fn record(
                     let Some((workspace_id, service_name)) = locate(&registry, &service_id) else {
                         continue;
                     };
-                    notifications.add(Notification {
-                        id: new_id("ntf"),
+                    notifications.add_for_service(
                         kind,
-                        service_id: service_id.clone(),
-                        service_name,
-                        workspace_id,
-                        job_id: None,
-                        ticket: None,
-                        reason: None,
+                        &workspace_id,
+                        &service_id,
+                        &service_name,
                         detail,
-                        created_at: now_ms(),
-                        read_at: None,
-                    });
+                    );
                 }
             }
         }

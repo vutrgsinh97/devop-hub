@@ -8,7 +8,9 @@ use hub_discovery::repository_root;
 use hub_git::{GitStatus, resolve_path};
 use hub_supervisor::Action;
 
-use super::runner::{Asked, build, is_ending, save, settle_unless_ending, stop};
+use super::runner::{
+    Asked, Built, build_one, is_ending, save, settle_unless_ending, spoken, start_shared, stop,
+};
 use super::store::{Job, JobSupport, SupportOutcome, SupportResult};
 use crate::App;
 use crate::services::{self, with_env};
@@ -17,7 +19,8 @@ const BRANCH: &str = "uat";
 const UPSTREAM: &str = "origin/uat";
 
 /// Checks every support repository, pulls them all, then has their services run the commit
-/// pulled. Returns early, with success, once an end is asked for.
+/// pulled. One whose build fails is left as it is, with a warning on the job. Returns early,
+/// with success, once an end is asked for.
 ///
 /// `cut_short` is left with the services that ran before and may by now be without a
 /// process, for the end of the job to start again.
@@ -57,32 +60,81 @@ pub(super) async fn prepare(
                 return Ok(());
             }
             let service = from_checkout(app, support, service_id).await?;
+            let name = service.name.clone();
             let running = app.supervisor.runtime(service_id).pid.is_some();
+            let mut warning = None;
             let outcome = if running && app.jobs.built_from(service_id).as_ref() == Some(head) {
                 SupportOutcome::Reused
             } else {
                 if running {
                     cut_short.push(service_id.clone());
                 }
-                if !build_and_start(app, job, index, service, head, asked).await? {
-                    return Ok(());
-                }
+                let started = build_and_start(app, job, index, service, head, asked).await?;
+                let outcome = match started {
+                    Started::Ended => return Ok(()),
+                    Started::BuildFailed { too_long } => {
+                        if too_long {
+                            tell_stopped_build(app, job, service_id, &name);
+                        }
+                        let Some(now) = after_skip(app, service_id, running, asked).await else {
+                            return Ok(());
+                        };
+                        let what = if too_long {
+                            format!("build took longer than {}", spoken(app.build_timeout))
+                        } else {
+                            "build failed".to_owned()
+                        };
+                        warning = Some(format!("{name}: {what}, {now}"));
+                        SupportOutcome::BuildFailed
+                    }
+                    Started::Yes if running => SupportOutcome::Restarted,
+                    Started::Yes => SupportOutcome::Started,
+                };
+                // Started, or no longer the job's: not for its end to start again.
                 cut_short.retain(|id| id != service_id);
-                if running {
-                    SupportOutcome::Restarted
-                } else {
-                    SupportOutcome::Started
-                }
+                outcome
             };
             save(app, &job.id, |job| {
                 job.support[index].results.push(SupportResult {
                     service_id: service_id.clone(),
                     outcome,
                 });
+                job.warnings.extend(warning);
             })?;
         }
     }
     Ok(())
+}
+
+/// A skipped build that was stopped for time counts as interrupted, which the watcher of
+/// the notifications passes over, and no failed job tells of it either.
+fn tell_stopped_build(app: &App, job: &Job, service_id: &str, name: &str) {
+    let last = app.supervisor.runtime(service_id).last_build;
+    // One that failed by itself just then has been told of already.
+    if last.is_some_and(|build| build.interrupted) {
+        app.notifications
+            .build_failed(&job.workspace_id, service_id, name);
+    }
+}
+
+/// How a service whose build is skipped is left, for its warning. One that ran before and
+/// lost its process meanwhile is started again here rather than at the end of the job, so
+/// that a later Stop of the user is not undone. None once an end is asked for.
+async fn after_skip(app: &App, service_id: &str, ran: bool, asked: &Asked) -> Option<String> {
+    if settle_unless_ending(app, service_id, asked).await {
+        return None;
+    }
+    let running = app.supervisor.runtime(service_id).pid.is_some();
+    let left = match (running, ran) {
+        (true, _) => "running the previous build".to_owned(),
+        (false, false) => "not running".to_owned(),
+        (false, true) => match start_shared(app, service_id).await {
+            Ok(()) => "started again with the previous build".to_owned(),
+            Err(error) => format!("not running (cannot start it again: {})", error.message()),
+        },
+    };
+    // A Stop of the user during the start leaves it stopped, and then none of these holds.
+    (!is_ending(asked)).then_some(left)
 }
 
 /// Records why the repository cannot be used, and returns it as the reason of the job.
@@ -212,8 +264,18 @@ async fn from_checkout(
     Ok(service)
 }
 
+enum Started {
+    Yes,
+    /// Or it took too long, and was stopped. What ran before is left alone.
+    BuildFailed {
+        too_long: bool,
+    },
+    /// An end was asked for first.
+    Ended,
+}
+
 /// Builds the service, if it has a build command, then starts or restarts it, unless its
-/// checkout changed meanwhile. Returns false if an end was asked for before it was started.
+/// checkout changed meanwhile.
 async fn build_and_start(
     app: &App,
     job: &Job,
@@ -221,7 +283,7 @@ async fn build_and_start(
     service: Service,
     head: &str,
     asked: &Asked,
-) -> Result<bool, String> {
+) -> Result<Started, String> {
     let record = |commit| {
         app.jobs
             .set_built_from(&service.id, commit)
@@ -229,9 +291,14 @@ async fn build_and_start(
     };
     // Until it is started, what it was last built from is not known.
     record(None)?;
-    build(app, job, std::slice::from_ref(&service), asked).await?;
+    match build_one(app, job, &service, asked).await? {
+        Built::Ok => {}
+        Built::Failed => return Ok(Started::BuildFailed { too_long: false }),
+        Built::TooLong => return Ok(Started::BuildFailed { too_long: true }),
+        Built::Ended => return Ok(Started::Ended),
+    }
     if is_ending(asked) {
-        return Ok(false);
+        return Ok(Started::Ended);
     }
     // Before the restart, so that what runs is left alone if the build cannot be trusted.
     if let Err(why) = unchanged(app, &job.support[index].repo, head).await {
@@ -242,11 +309,11 @@ async fn build_and_start(
         // Held, so that a Stop of the user cannot come between the check and the start.
         let registry = app.registry();
         if is_ending(asked) {
-            return Ok(false);
+            return Ok(Started::Ended);
         }
         services::start(app, &registry, service.clone(), Action::Run)
             .map_err(|error| error.message().to_owned())?;
     }
     record(Some(head))?;
-    Ok(true)
+    Ok(Started::Yes)
 }

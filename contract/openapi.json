@@ -660,7 +660,8 @@
           "builds",
           "stoppedShared",
           "started",
-          "restoreErrors"
+          "restoreErrors",
+          "warnings"
         ],
         "properties": {
           "agent": {
@@ -775,6 +776,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it goes on without."
           },
           "workspaceId": {
             "type": "string"
@@ -1858,7 +1866,8 @@
         "enum": [
           "reused",
           "started",
-          "restarted"
+          "restarted",
+          "build_failed"
         ]
       },
       "SupportResult": {

@@ -89,6 +89,9 @@ pub(crate) enum SupportOutcome {
     /// It was not running.
     Started,
     Restarted,
+    /// The job goes on without it.
+    #[serde(rename = "build_failed")]
+    BuildFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -115,6 +118,14 @@ pub(crate) struct JobSupport {
     /// Why the job could not use it.
     #[schema(required = true)]
     pub refused: Option<String>,
+}
+
+impl JobSupport {
+    fn is_skipped(&self, service_id: &str) -> bool {
+        self.results.iter().any(|result| {
+            result.service_id == service_id && result.outcome == SupportOutcome::BuildFailed
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -163,11 +174,25 @@ pub(crate) struct Job {
     #[serde(default)]
     #[schema(required = true)]
     pub restore_errors: Vec<String>,
+    /// What it goes on without.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub warnings: Vec<String>,
 }
 
 impl Job {
-    /// The ids of the services it holds: its own and those of its support repositories.
+    /// The ids of the services it holds: its own and those of its support repositories,
+    /// but for the ones it goes on without.
     pub(crate) fn held(&self) -> impl Iterator<Item = &String> {
+        let support = self.support.iter().flat_map(|support| {
+            let services = support.services.iter();
+            services.filter(|id| !support.is_skipped(id))
+        });
+        self.services.iter().chain(support)
+    }
+
+    /// The ids of all the services it was asked for, held or not.
+    pub(crate) fn asked_services(&self) -> impl Iterator<Item = &String> {
         let support = self.support.iter().flat_map(|support| &support.services);
         self.services.iter().chain(support)
     }
@@ -533,7 +558,7 @@ impl Jobs {
         job.ended_at = Some(now_ms());
         let job = job.clone();
         // With the hold, what the user stopped during it is forgotten.
-        for service_id in job.held() {
+        for service_id in job.asked_services() {
             store.kept_stopped.remove(service_id);
         }
         forget_logs(&store.dir, prune(&mut jobs));
